@@ -1,0 +1,158 @@
+<!doctype html>
+<html>
+<head>
+<meta charset="utf-8">
+<title>ph 301 physics</title>
+<!-- Physical model of ISO 301 lockstitch: needle and bobbin threads computed by the thread solver (ph_solver.js) —
+     fabric with punctures (both threads share every hole), auto tighten, solve. Start geometry = the accepted hand
+     model results\stitch_3d\301.html (lock in the middle of the thickness, lock angle −45°). -->
+<style>
+  body { margin: 0; font-family: Arial, sans-serif; background: #f4f6f8; overflow: hidden; }
+  #ui { position: absolute; top: 10px; left: 10px; background: #fff; padding: 10px 12px; border: 1px solid #ccc;
+        border-radius: 6px; font-size: 14px; line-height: 1.8; }
+  button { margin: 0 2px; padding: 2px 8px; cursor: pointer; }
+  .note { color: #888; font-size: 12px; }
+  #info { position: absolute; left: 12px; bottom: 10px; font-size: 13px; color: #555; }
+</style>
+</head>
+<body>
+<div id="ui">
+  <b>ph 301 · physics</b> <span class="note">(lockstitch: needle + bobbin, interlacing inside the plies)</span><br>
+  View: <button data-view="iso">3D</button><button data-view="top">face</button><button data-view="bottom">back</button>
+  <button data-view="side">side</button><button data-view="end">section</button><br>
+  <span id="solveV" hidden></span>
+  <label><input id="twist" type="checkbox" checked> twisted thread</label>
+  <label><input id="needle" type="checkbox" checked> needle</label> <label><input id="bobbin" type="checkbox" checked> bobbin</label><br>
+  <span class="note">mouse: rotate · wheel: zoom · right button: pan</span>
+</div>
+<div id="info"></div>
+<script src="https://cdnjs.cloudflare.com/ajax/libs/three.js/r128/three.min.js"></script>
+<script src="https://cdn.jsdelivr.net/npm/three@0.128.0/examples/js/controls/OrbitControls.js"></script>
+<script src="ph_solver.js"></script>
+<script src="saved/ph_301.js"></script>
+<script>
+// Frame and sizes as the hand 301: X along the seam, Y across, Z thickness (+ face); two plies, top surface z = 0.6.
+const L = 3, PLY = 0.6, R = 0.1, N = 5, HOLE = 0.38;          // hole: 4 legs (needle + bobbin) share it
+const TOP = PLY, CX = (N - 1) * L / 2, CY = 0;
+const X = i => i * L;
+const V = (x, y, z) => new THREE.Vector3(x, y, z);
+const $ = id => document.getElementById(id);
+
+// ---------- start geometry = accepted hand 301 ('right' hook, lock angle −45°) ----------
+const LOCK = -45;
+const A_LOCAL = [[-0.55, 0, 0.7], [-0.38, 0, 0.66], [-0.27, 0, 0.55], [-0.22, 0, 0.38], [-0.22, 0, 0.18],
+  [-0.22, 0, 0], [-0.16, 0, -0.2], [0, 0, -0.28], [0.16, 0, -0.2], [0.22, 0, 0], [0.22, 0, 0.18], [0.22, 0, 0.38],
+  [0.27, 0, 0.55], [0.38, 0, 0.66], [0.55, 0, 0.7]];
+const B_LOCAL = [[-0.55, 0, -0.7], [-0.35, 0, -0.64], [-0.24, 0, -0.5], [-0.21, 0, -0.3], [-0.16, 0, -0.08], [0, 0, 0.04],
+  [0.16, 0, -0.08], [0.21, 0, -0.3], [0.24, 0, -0.5], [0.35, 0, -0.64], [0.55, 0, -0.7]];
+function turn(x, y, deg) { const a = deg * Math.PI / 180, c = Math.cos(a), s = Math.sin(a); return [x * c - y * s, x * s + y * c]; }
+function startPath(local, z0, deep) {             // as the hand model: the lock part turned, fading out to the surface
+  const pts = [V(-L / 2, 0, z0)];
+  for (let i = 0; i < N; i++) {
+    pts.push(V(X(i) - 1.1, 0, z0));
+    local.forEach(([x, y, z]) => { const w = Math.min(1, Math.abs(z0 - z) / 0.5); [x, y] = turn(x, y, w * deep); pts.push(V(X(i) + x, y, z)); });
+    pts.push(V(X(i) + 1.1, 0, z0));
+  }
+  pts.push(V(X(N - 1) + L / 2, 0, z0));
+  return pts;
+}
+
+let world;
+function build() {
+  world = PH.makeWorld({ iters: 40 });
+  world.threads.push(PH.makeThread(startPath(A_LOCAL, TOP + R, LOCK + 90), 0.04, { R, color: 0x1E88E5, name: 'needle' }));
+  world.threads.push(PH.makeThread(startPath(B_LOCAL, -TOP - R, LOCK), 0.04, { R, color: 0xB23A2E, name: 'bobbin' }));
+  world.slabs.push({ x0: -L, x1: X(N - 1) + L, y0: -2, y1: 2, z0: -PLY, z1: PLY,
+    holes: Array.from({ length: N }, (_, i) => ({ x: X(i), y: 0, r: HOLE })) });
+}
+
+// ---------- scene ----------
+const scene = new THREE.Scene(); scene.background = new THREE.Color(0xf4f6f8);
+const camera = new THREE.PerspectiveCamera(35, innerWidth / innerHeight, 0.1, 300); camera.up.set(0, 0, 1);
+const renderer = new THREE.WebGLRenderer({ antialias: true });
+renderer.setPixelRatio(devicePixelRatio); renderer.setSize(innerWidth, innerHeight);
+document.body.appendChild(renderer.domElement);
+const controls = new THREE.OrbitControls(camera, renderer.domElement);
+scene.add(new THREE.AmbientLight(0xffffff, 0.55));
+const sun = new THREE.DirectionalLight(0xffffff, 0.7); sun.position.set(-5, -8, 12); scene.add(sun);
+const under = new THREE.DirectionalLight(0xffffff, 0.4); under.position.set(5, 6, -12); scene.add(under);
+function plyGeometry() {                          // plates with real holes at the punctures
+  const x0 = -L, x1 = X(N - 1) + L, sh = new THREE.Shape();
+  sh.moveTo(x0, -2); sh.lineTo(x1, -2); sh.lineTo(x1, 2); sh.lineTo(x0, 2); sh.lineTo(x0, -2);
+  for (let i = 0; i < N; i++) { const hp = new THREE.Path(); hp.absarc(X(i), 0, HOLE, 0, Math.PI * 2, true); sh.holes.push(hp); }
+  return new THREE.ExtrudeGeometry(sh, { depth: PLY * 0.98, bevelEnabled: false, curveSegments: 24 });
+}
+[[0, 0xcfd8dc], [-PLY, 0xb0bec5]].forEach(([z, c]) => {
+  const m = new THREE.Mesh(plyGeometry(), new THREE.MeshStandardMaterial({ color: c, transparent: true, opacity: 0.3,
+    depthWrite: false, side: THREE.DoubleSide }));
+  m.position.set(0, 0, z + PLY * 0.01); scene.add(m);
+  const e = new THREE.LineSegments(new THREE.EdgesGeometry(m.geometry, 30), new THREE.LineBasicMaterial({ color: 0x90a4ae }));
+  e.position.copy(m.position); scene.add(e);
+});
+['needle', 'bobbin'].forEach((k, n) => $(k).onchange = () => { world.threads[n].visible = $(k).checked; draw(); });
+
+const VIEWS = { iso: [CX - 5, -12, 8], top: [CX, CY - 0.01, 18], bottom: [CX, CY - 0.01, -18], side: [CX, -18, 0], end: [CX + 18, CY, 0] };
+function view(n) { camera.position.set(...VIEWS[n]); controls.target.set(CX, CY, 0); controls.update(); }
+document.querySelectorAll('[data-view]').forEach(b => b.onclick = () => view(b.dataset.view));
+addEventListener('resize', () => { camera.aspect = innerWidth / innerHeight; camera.updateProjectionMatrix(); renderer.setSize(innerWidth, innerHeight); });
+
+function draw() {
+  PH.render(world, scene, { twisted: $('twist').checked });
+  $('info').textContent = world.threads.map(t => t.name + ': length ' + PH.length(t).toFixed(2) + ' · rest ' +
+    (t.L0 * (t.n - 1)).toFixed(2) + ' · ' + t.n + ' particles').join('   |   ');
+}
+$('twist').onchange = draw;
+function doSolve() { const r = PH.solve(world); $('solveV').textContent = (r.converged ? 'solved: ' : 'not converged: ') + r.steps + ' steps'; draw(); return r; }
+let watching = 0;                                  // watch the solver work on screen
+function watchTick() {
+  if (!watching) return;
+  for (let k = 0; k < 3; k++) PH.step(world);
+  $('solveV').textContent = 'watching: max move ' + PH.maxMove(world).toExponential(1);
+  draw();
+}
+
+build();
+const h = location.hash;
+const SAVE_KEY = 'ph_301';
+if (/export/.test(h)) { const r = PH.solve(world, 25000, 2e-4); document.title = 'EXPORT ' + r.steps + ' steps, max move ' + r.maxMove.toExponential(1);
+  const pre = document.createElement('pre'); pre.id = 'export'; pre.hidden = true; pre.textContent = PH.exportJs(world, SAVE_KEY); document.body.appendChild(pre); }
+else if (!/solve|test/.test(h)) PH.loadSaved(world, SAVE_KEY);
+view(/top/.test(h) ? 'top' : /side/.test(h) ? 'side' : /bottom/.test(h) ? 'bottom' : /end/.test(h) ? 'end' : 'iso');
+if (/solve|test/.test(h)) {
+  const r = doSolve();
+  if (/test/.test(h)) {
+    // per puncture: the needle loop (needle particles below the face near the hole, closed along the face) must be
+    // pierced ONCE by the bobbin (two linked loops = interlacing, linking number 1); lock depth = lowest needle point (balanced: middle of the thickness)
+    const [a, b] = world.threads;
+    const pierce = (o, d, p, q, s) => {
+      const e1 = [q[0] - p[0], q[1] - p[1], q[2] - p[2]], e2 = [s[0] - p[0], s[1] - p[1], s[2] - p[2]];
+      const pv = [d[1] * e2[2] - d[2] * e2[1], d[2] * e2[0] - d[0] * e2[2], d[0] * e2[1] - d[1] * e2[0]];
+      const det = e1[0] * pv[0] + e1[1] * pv[1] + e1[2] * pv[2]; if (Math.abs(det) < 1e-12) return false;
+      const tv = [o[0] - p[0], o[1] - p[1], o[2] - p[2]], u = (tv[0] * pv[0] + tv[1] * pv[1] + tv[2] * pv[2]) / det; if (u < 0 || u > 1) return false;
+      const qv = [tv[1] * e1[2] - tv[2] * e1[1], tv[2] * e1[0] - tv[0] * e1[2], tv[0] * e1[1] - tv[1] * e1[0]];
+      const v = (d[0] * qv[0] + d[1] * qv[1] + d[2] * qv[2]) / det; if (v < 0 || u + v > 1) return false;
+      const t = (e2[0] * qv[0] + e2[1] * qv[1] + e2[2] * qv[2]) / det; return t >= 0 && t <= 1;
+    };
+    const res = Array.from({ length: N }, (_, i) => {
+      const loop = []; let zmin = Infinity;
+      for (let k = 0; k < a.n; k++) if (Math.abs(a.x[k] - X(i)) < 0.8 && a.z[k] < TOP) { loop.push([a.x[k], a.y[k], a.z[k]]); zmin = Math.min(zmin, a.z[k]); }
+      if (loop.length < 5) return 'P' + (i + 1) + ': no loop ??';
+      const c = loop.reduce((s, p) => [s[0] + p[0] / loop.length, s[1] + p[1] / loop.length, s[2] + p[2] / loop.length], [0, 0, 0]);
+      let legs = 0;
+      for (let k = 1; k < b.n; k++) {
+        const o = [b.x[k - 1], b.y[k - 1], b.z[k - 1]], d = [b.x[k] - o[0], b.y[k] - o[1], b.z[k] - o[2]];
+        for (let m = 0; m < loop.length; m++) if (pierce(o, d, c, loop[m], loop[(m + 1) % loop.length])) { legs++; break; }
+      }
+      return 'P' + (i + 1) + ': bobbin through ' + legs + ', lock z ' + zmin.toFixed(2) + (legs % 2 === 1 ? ' OK' : ' ??');
+    });
+    document.title = 'TEST ' + res.join(' | ') + ' || ' + (r.converged ? 'converged ' : 'NOT converged ') + r.steps + ' steps, max move ' +
+      r.maxMove.toExponential(1) + ', stretch ' + world.threads.map(q => ((PH.length(q) / (q.L0 * (q.n - 1)) - 1) * 100).toFixed(1) + '%').join(' / ');
+  }
+}
+draw();
+(function loop() { watchTick(); controls.update(); renderer.render(scene, camera); requestAnimationFrame(loop); })();
+</script>
+<script src="../stitch_3d/start_mark.js"></script>
+<script src="../stackcollider.js"></script>
+</body>
+</html>

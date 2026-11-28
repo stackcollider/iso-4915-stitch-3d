@@ -1,0 +1,51 @@
+<!doctype html>
+<html>
+<head>
+<meta charset="utf-8">
+<title>ph 301_2N physics</title>
+<!-- Physical model of ISO 301_2N: start geometry = the accepted hand model results\stitch_3d$2.html, both threads of
+     every line tightened by the thread solver. Shared page code: ph_lock_page.js, solver: ph_solver.js. -->
+<style>
+  body { margin: 0; font-family: Arial, sans-serif; background: #f4f6f8; overflow: hidden; }
+  #ui { position: absolute; top: 10px; left: 10px; background: #fff; padding: 10px 12px; border: 1px solid #ccc;
+        border-radius: 6px; font-size: 14px; line-height: 1.8; }
+  button { margin: 0 2px; padding: 2px 8px; cursor: pointer; }
+  .note { color: #888; font-size: 12px; }
+  #info { position: absolute; left: 12px; bottom: 10px; font-size: 13px; color: #555; }
+</style>
+</head>
+<body>
+<div id="ui">
+  <b>ph 301_2N · physics</b> <span class="note">(twin needle: two 301 lines, left line = mirror image)</span><br>
+  View: <button data-view="iso">3D</button><button data-view="top">face</button><button data-view="bottom">back</button>
+  <button data-view="side">side</button><button data-view="end">section</button><br>
+  <span id="solveV" hidden></span>
+  <label><input id="twist" type="checkbox" checked> twisted thread</label>
+  <label><input id="needle" type="checkbox" checked> needle</label> <label><input id="bobbin" type="checkbox" checked> bobbin</label><br>
+  Gauge: <button data-g="3.2">1/8″ 3.2</button><button data-g="4.8">3/16″ 4.8</button><button data-g="6.35">1/4″ 6.4</button><button data-g="7.9">5/16″ 7.9</button> mm<br>
+  <span class="note">mouse: rotate · wheel: zoom · right button: pan</span>
+</div>
+<div id="info"></div>
+<script src="https://cdnjs.cloudflare.com/ajax/libs/three.js/r128/three.min.js"></script>
+<script src="https://cdn.jsdelivr.net/npm/three@0.128.0/examples/js/controls/OrbitControls.js"></script>
+<script src="ph_solver.js"></script>
+<script src="saved/ph_301_2N.js"></script>
+<script src="ph_lock_page.js"></script>
+<script>
+// as hand 301_2N: 4 stitches/cm (2.5 mm), gauge 6.35 mm, right needle y = −gauge/2 (reference 301), left = mirror
+// gauge = needle spacing, common gauges 1/8, 3/16, 1/4, 5/16 in; chosen by the buttons → #g=… + reload
+const gm = /g=([\d.]+)/.exec(location.hash), GMM = gm ? +gm[1] : 6.35;
+document.querySelectorAll('[data-g]').forEach(b => {
+  if (+b.dataset.g === GMM) b.style.cssText = 'background:#1E88E5;color:#fff;border:1px solid #1565C0';
+  b.onclick = () => { location.hash = 'g=' + b.dataset.g + (/solve/.test(location.hash) ? '_solve' : ''); location.reload(); };
+});
+const MM = 1.5, L = 2.5 * MM, N = 5, G = GMM * MM;
+const line = y => Array.from({ length: N }, (_, i) => [i * L, y]);
+runLockPage({ key: 'ph_301_2N_g' + GMM, lines: [
+  { punct: line(-G / 2), mirror: false, a: 0x1E88E5, b: 0xB23A2E },
+  { punct: line(+G / 2), mirror: true,  a: 0x64B5F6, b: 0xD2695E } ] });
+</script>
+<script src="../stitch_3d/start_mark.js"></script>
+<script src="../stackcollider.js"></script>
+</body>
+</html>

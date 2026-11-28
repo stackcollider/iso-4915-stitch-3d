@@ -1,0 +1,225 @@
+<!doctype html>
+<html>
+<head>
+<meta charset="utf-8">
+<title>ph 514 physics</title>
+<!-- Physical model of ISO 514 4-thread overedge (2 needles): two needles, lower and upper looper computed by the solver
+     (ph_solver.js) — fabric with punctures and a CUT EDGE the loopers wrap, auto tighten, solve. Start geometry =
+     the accepted hand model results\stitch_3d\514_OV.html. -->
+<style>
+  body { margin: 0; font-family: Arial, sans-serif; background: #f4f6f8; overflow: hidden; }
+  #ui { position: absolute; top: 10px; left: 10px; background: #fff; padding: 10px 12px; border: 1px solid #ccc;
+        border-radius: 6px; font-size: 14px; line-height: 1.8; }
+  button { margin: 0 2px; padding: 2px 8px; cursor: pointer; }
+  .note { color: #888; font-size: 12px; }
+  #info { position: absolute; left: 12px; bottom: 10px; font-size: 13px; color: #555; }
+</style>
+</head>
+<body>
+<div id="ui">
+  <b>ph 514 · physics</b> <span class="note">(4-thread overedge: 2 needles, gauge 2 mm + lower + upper looper, cut edge)</span><br>
+  View: <button data-view="iso">3D</button><button data-view="top">face</button><button data-view="bottom">back</button>
+  <button data-view="side">edge side</button><button data-view="end">section</button><br>
+  <span id="solveV" hidden></span>
+  <label><input id="twist" type="checkbox" checked> twisted thread</label>
+  <label><input id="t0" type="checkbox" checked> right needle</label> <label><input id="t3" type="checkbox" checked> left needle</label> <label><input id="t1" type="checkbox" checked> lower looper</label>
+  <label><input id="t2" type="checkbox" checked> upper looper</label><br>
+  <span class="note">grey post beyond the cut edge = end securing (the last lower-looper tip lies around it — otherwise
+  the chain unravels from the end)<br>mouse: rotate · wheel: zoom · right button: pan</span>
+</div>
+<div id="info"></div>
+<script src="https://cdnjs.cloudflare.com/ajax/libs/three.js/r128/three.min.js"></script>
+<script src="https://cdn.jsdelivr.net/npm/three@0.128.0/examples/js/controls/OrbitControls.js"></script>
+<script src="ph_solver.js"></script>
+<script src="saved/ph_514.js"></script>
+<script>
+// Frame as the hand 504: X along the seam (sewing −X), Y across: needle line y = 0, cut edge y = −W, Z thickness.
+const MM = 1.5, L = 2.5 * MM, W = 4 * MM, PLY = 0.6, R = 0.1, N = 6, HOLE = 0.32;
+const G = 2 * MM;                          // 514: needle gauge; left needle line y = +G (seaming needle)
+const TOP = PLY, S = TOP + R, CX = (N - 1) * L / 2, CY = (-W + G + 4) / 2;
+const X = i => i * L;
+const V = (x, y, z) => new THREE.Vector3(x, y, z);
+const $ = id => document.getElementById(id);
+function join(p, seg) {
+  if (p.length) { const a = p[p.length - 1], b = seg[0], n = Math.floor(a.distanceTo(b) / 0.7); for (let k = 1; k < n; k++) p.push(a.clone().lerp(b, k / n)); }
+  return p.concat(seg);
+}
+
+// ---------- start geometry: the accepted hand model 514_OV.html ----------
+const ZA = 0.95;
+const A_LOCAL = [[-0.75, 0, ZA], [-0.45, 0, ZA], [-0.3, 0, 0.9], [-0.2, 0, 0.72], [-0.18, 0, 0.45], [-0.18, 0, 0.0],
+  [-0.2, 0, -0.6], [-0.34, 0, -0.8], [-0.38, 0, -1.0], [-0.25, 0, -1.18], [0, 0, -1.25], [0.25, 0, -1.18],
+  [0.38, 0, -1.0], [0.34, 0, -0.8], [0.2, 0, -0.6], [0.18, 0, 0.0], [0.18, 0, 0.45], [0.2, 0, 0.72],
+  [0.3, 0, 0.9], [0.45, 0, ZA], [0.75, 0, ZA]];
+function needlePts(yOff = 0) {
+  let p = [V(X(0) - L / 2, yOff, ZA)];
+  for (let i = 0; i < N; i++) p = join(p, A_LOCAL.map(([x, y, z]) => V(X(i) + x, y + yOff, z)));
+  return join(p, [V(X(N - 1) + L / 2, yOff, ZA)]);
+}
+const UL_Y = -W - 0.52, ZU = -0.45, ZL = -0.86;
+const edgeShift = -2.05;                             // 514: user setting −2.05 units = −1.37 mm
+const ulLeg = () => ({ a: 0.5 + edgeShift - L / 4, b: 0.5 + edgeShift + L / 4 });
+const llTip = () => ({ a: ulLeg().a - 0.22, b: ulLeg().b + 0.22 });
+function llLoop(i) {
+  const x = X(i), xa = x + llTip().a, xb = x + llTip().b, z = 0.02;
+  const leg = (xn, xe) => {
+    const xOn = yy => xn + (xe - xn) * (yy + 0.5) / (-W + 0.5);
+    return [V(xOn(-W + 0.35), -W + 0.35, -S), V(xe, -W, -S), V(xe, -W - 0.19, -0.64), V(xe, -W - 0.27, -0.45),
+      V(xe, -W - 0.27, -0.15)];
+  };
+  // 514: the LL hairpin goes first through the LEFT needle loop (y = G), then through the RIGHT one (y = 0)
+  return [V(x - 0.35, G + 0.6, ZL), V(x - 0.15, G + 0.4, ZL), V(x - 0.11, G, ZL), V(x - 0.11, G / 2, ZL),
+    V(x - 0.11, 0, ZL), V(x - 0.14, -0.5, -0.8),
+    ...leg(x - 0.14, xa),
+    V(xa, -W - 0.3, z), V(xa + 0.05, -W - 0.65, z), V(xa + 0.3, -W - 0.78, z),
+    V(xb - 0.3, -W - 0.78, z), V(xb - 0.05, -W - 0.65, z), V(xb, -W - 0.3, z),
+    ...leg(x + 0.14, xb).reverse(),
+    V(x + 0.14, -0.5, -0.8), V(x + 0.11, 0, ZL), V(x + 0.11, G / 2, ZL), V(x + 0.11, G, ZL),
+    V(x + 0.15, G + 0.4, ZL), V(x + 0.35, G + 0.6, ZL)];
+}
+function lowerLooperPts() {
+  let p = [V(X(0) - 1.5, G + 0.6, ZL)];
+  for (let i = 0; i < N; i++) p = join(p, llLoop(i));
+  return join(p, [V(X(N - 1) + 1.5, G + 0.6, ZL)]);
+}
+function ulLoop(i) {
+  const xt = X(i - 1), y = UL_Y, z = S + 0.02;
+  // 514 (user, 2026-11-27): only the LEFT needle goes into the UL loop; both UL legs pass the right needle line to
+  // the left of its hole, the right needle thread lies over them
+  const t1 = [xt - 0.75, 0], t2 = [xt - 0.42, 0];
+  const b1 = X(i) + ulLeg().a, b2 = X(i) + ulLeg().b;
+  const xOn = (t, b, yy) => t[0] + (b - t[0]) * (yy - t[1]) / (y - t[1]);
+  const arc = (t, b) => [V(b, y, 0.27), V(xOn(t, b, -W - 0.39), -W - 0.39, 0.5), V(xOn(t, b, -W - 0.22), -W - 0.22, 0.66),
+    V(xOn(t, b, -W), -W, z)];
+  const up = [V(b1 - 0.35, y, ZU), V(b1 - 0.12, y, ZU + 0.02), V(b1 - 0.02, y, ZU + 0.15), V(b1, y, 0.02), ...arc(t1, b1)];
+  const ring = [V(t1[0], t1[1], z), V(xt - 0.6, G / 2, z), V(xt - 0.47, G - 0.2, z), V(xt - 0.42, G + 0.1, z),
+    V(xt - 0.28, G + 0.4, z), V(xt, G + 0.5, z), V(xt + 0.28, G + 0.4, z), V(xt + 0.42, G + 0.1, z),
+    V(xt + 0.3, G - 0.35, z), V(xt - 0.06, G / 2, z), V(t2[0], t2[1], z)];
+  const down = [...arc(t2, b2).reverse(), V(b2, y, 0.02), V(b2 + 0.02, y, ZU + 0.15), V(b2 + 0.12, y, ZU + 0.02), V(b2 + 0.35, y, ZU)];
+  return join(join(up, ring), down);
+}
+function upperLooperPts() {
+  let p = [V(X(0) - 3, UL_Y, ZU)];
+  for (let i = 1; i < N; i++) p = join(p, ulLoop(i));
+  return join(p, [V(X(N - 1) + 1.5, UL_Y, ZU)]);
+}
+// end securing: a post beyond the cut edge where the upper-looper legs of the next stitch would be — the last
+// lower-looper tip (stitch at X(0)) lies around it
+const POST = { x: X(0) + 0.5 + edgeShift, y: UL_Y, r: 0.3, z0: -0.5, z1: 0.5 };
+
+let world;
+function build() {
+  world = PH.makeWorld({ iters: 40 });
+  world.threads.push(PH.makeThread(needlePts(0), 0.06, { R, color: 0x1E88E5, name: 'right needle' }));
+  world.threads.push(PH.makeThread(lowerLooperPts(), 0.06, { R, color: 0xB23A2E, name: 'lower looper' }));
+  world.threads.push(PH.makeThread(upperLooperPts(), 0.06, { R, color: 0x43A047, name: 'upper looper' }));
+  world.threads.push(PH.makeThread(needlePts(G), 0.06, { R, color: 0x1565C0, name: 'left needle' }));
+  world.slabs.push({ x0: X(0) - 4.5, x1: X(N - 1) + 3, y0: -W, y1: G + 4, z0: -PLY, z1: PLY, cutY0: true,
+    holes: [0, G].flatMap(yN => Array.from({ length: N }, (_, i) => ({ x: X(i), y: yN, r: HOLE }))) });
+  world.rods.push({ a: V(POST.x, POST.y, POST.z0), b: V(POST.x, POST.y, POST.z1), r: POST.r });
+}
+
+// ---------- scene ----------
+const scene = new THREE.Scene(); scene.background = new THREE.Color(0xf4f6f8);
+const camera = new THREE.PerspectiveCamera(35, innerWidth / innerHeight, 0.1, 300); camera.up.set(0, 0, 1);
+const renderer = new THREE.WebGLRenderer({ antialias: true });
+renderer.setPixelRatio(devicePixelRatio); renderer.setSize(innerWidth, innerHeight);
+document.body.appendChild(renderer.domElement);
+const controls = new THREE.OrbitControls(camera, renderer.domElement);
+scene.add(new THREE.AmbientLight(0xffffff, 0.55));
+const sun = new THREE.DirectionalLight(0xffffff, 0.7); sun.position.set(-5, -8, 12); scene.add(sun);
+const under = new THREE.DirectionalLight(0xffffff, 0.4); under.position.set(5, 6, -12); scene.add(under);
+function plyGeometry() {                          // plates with real holes; the side y = −W is the cut edge
+  const x0 = X(0) - 4.5, x1 = X(N - 1) + 3, sh = new THREE.Shape();
+  sh.moveTo(x0, -W); sh.lineTo(x1, -W); sh.lineTo(x1, G + 4); sh.lineTo(x0, G + 4); sh.lineTo(x0, -W);
+  for (const yN of [0, G]) for (let i = 0; i < N; i++) { const hp = new THREE.Path(); hp.absarc(X(i), yN, HOLE, 0, Math.PI * 2, true); sh.holes.push(hp); }
+  return new THREE.ExtrudeGeometry(sh, { depth: PLY * 0.98, bevelEnabled: false, curveSegments: 24 });
+}
+[[0, 0xcfd8dc], [-PLY, 0xb0bec5]].forEach(([z, c]) => {
+  const m = new THREE.Mesh(plyGeometry(), new THREE.MeshStandardMaterial({ color: c, transparent: true, opacity: 0.3,
+    depthWrite: false, side: THREE.DoubleSide }));
+  m.position.set(0, 0, z + PLY * 0.01); scene.add(m);
+  const e = new THREE.LineSegments(new THREE.EdgesGeometry(m.geometry, 30), new THREE.LineBasicMaterial({ color: 0x90a4ae }));
+  e.position.copy(m.position); scene.add(e);
+});
+const post = new THREE.Mesh(new THREE.CylinderGeometry(POST.r, POST.r, POST.z1 - POST.z0, 20),
+  new THREE.MeshStandardMaterial({ color: 0x9e9e9e, roughness: 0.4 }));
+post.rotation.x = Math.PI / 2; post.position.set(POST.x, POST.y, (POST.z0 + POST.z1) / 2); scene.add(post);
+[0, 1, 2, 3].forEach(n => $('t' + n).onchange = () => { world.threads[n].visible = $('t' + n).checked; draw(); });
+
+const VIEWS = { iso: [CX - 6, -16, 10], top: [CX, CY - 0.01, 27], bottom: [CX, CY - 0.01, -27], side: [CX, -22, 0], end: [CX + 22, CY, 0] };
+function view(n) { camera.position.set(...VIEWS[n]); controls.target.set(CX, CY, 0); controls.update(); }
+document.querySelectorAll('[data-view]').forEach(b => b.onclick = () => view(b.dataset.view));
+addEventListener('resize', () => { camera.aspect = innerWidth / innerHeight; camera.updateProjectionMatrix(); renderer.setSize(innerWidth, innerHeight); });
+
+function draw() {
+  PH.render(world, scene, { twisted: $('twist').checked });
+  $('info').textContent = world.threads.map(t => t.name + ' ' + PH.length(t).toFixed(1) + '/' + (t.L0 * (t.n - 1)).toFixed(1)).join(' · ') +
+    ' (length / rest) · ' + world.threads.reduce((s, t) => s + t.n, 0) + ' particles';
+}
+$('twist').onchange = draw;
+function doSolve() { const r = PH.solve(world, 4000); $('solveV').textContent = (r.converged ? 'solved: ' : 'not converged: ') + r.steps + ' steps'; draw(); return r; }
+let watching = 0;
+
+// ---------- topology test: the chain of 504 (rule 504 §10) ----------
+// film = fan from the centroid of a loop; count segments of another thread piercing it (Möller–Trumbore)
+function pierce(o, d, p, q, s) {
+  const e1 = [q[0] - p[0], q[1] - p[1], q[2] - p[2]], e2 = [s[0] - p[0], s[1] - p[1], s[2] - p[2]];
+  const pv = [d[1] * e2[2] - d[2] * e2[1], d[2] * e2[0] - d[0] * e2[2], d[0] * e2[1] - d[1] * e2[0]];
+  const det = e1[0] * pv[0] + e1[1] * pv[1] + e1[2] * pv[2]; if (Math.abs(det) < 1e-12) return false;
+  const tv = [o[0] - p[0], o[1] - p[1], o[2] - p[2]], u = (tv[0] * pv[0] + tv[1] * pv[1] + tv[2] * pv[2]) / det; if (u < 0 || u > 1) return false;
+  const qv = [tv[1] * e1[2] - tv[2] * e1[1], tv[2] * e1[0] - tv[0] * e1[2], tv[0] * e1[1] - tv[1] * e1[0]];
+  const v = (d[0] * qv[0] + d[1] * qv[1] + d[2] * qv[2]) / det; if (v < 0 || u + v > 1) return false;
+  const t = (e2[0] * qv[0] + e2[1] * qv[1] + e2[2] * qv[2]) / det; return t >= 0 && t <= 1;
+}
+function piercings(loop, other) {
+  if (loop.length < 5) return -1;
+  const c = loop.reduce((s, p) => [s[0] + p[0] / loop.length, s[1] + p[1] / loop.length, s[2] + p[2] / loop.length], [0, 0, 0]);
+  let n = 0;
+  for (let k = 1; k < other.n; k++) {
+    const o = [other.x[k - 1], other.y[k - 1], other.z[k - 1]], d = [other.x[k] - o[0], other.y[k] - o[1], other.z[k] - o[2]];
+    for (let m = 0; m < loop.length; m++) if (pierce(o, d, c, loop[m], loop[(m + 1) % loop.length])) { n++; break; }
+  }
+  return n;
+}
+function loopOf(t, f) { const r = []; for (let k = 0; k < t.n; k++) if (f(t.x[k], t.y[k], t.z[k])) r.push([t.x[k], t.y[k], t.z[k]]); return r; }
+// per stitch (514): LL_i through the LEFT and the RIGHT needle loop / UL_i through the LL_i tip / the LEFT needle
+// through the UL_i ring; the RIGHT needle must NOT go through the UL loop (user correction 514 §3)
+function chainTest() {
+  const [A1, LL, UL, A2] = world.threads, out = [];
+  for (let i = 0; i < N; i++) {
+    const x = X(i), xe = x + 0.5 + edgeShift;
+    const nL = piercings(loopOf(A2, (px, py, pz) => Math.abs(px - x) < 1.2 && pz < -PLY), LL);
+    const nR = piercings(loopOf(A1, (px, py, pz) => Math.abs(px - x) < 1.2 && pz < -PLY), LL);
+    const nUL = i > 0 ? piercings(loopOf(LL, (px, py, pz) => Math.abs(px - xe) < 1.6 && py < -W), UL) : 2;
+    const ulLoopPts = i > 0 ? loopOf(UL, (px, py, pz) => Math.abs(px - X(i - 1)) < 1.6 && pz > PLY && py > -1.2) : [];
+    const nA2 = i > 0 ? piercings(ulLoopPts, A2) : 2, nA1 = i > 0 ? piercings(ulLoopPts, A1) : 0;
+    const ok = nL >= 2 && nR >= 2 && nUL >= 2 && nA2 >= 2 && nA1 === 0;
+    out.push('S' + (i + 1) + ' ' + nL + '/' + nR + '/' + nUL + '/' + nA2 + '/' + nA1 + (ok ? ' OK' : ' ??'));
+  }
+  return 'LL→left/LL→right/UL→LL/left→UL/right→UL(0): ' + out.join(' | ');
+}
+
+build();
+const h = location.hash;
+const SAVE_KEY = 'ph_514';
+if (/export/.test(h)) { const r = PH.solve(world, 25000, 2e-4); document.title = 'EXPORT ' + r.steps + ' steps, max move ' + r.maxMove.toExponential(1);
+  const pre = document.createElement('pre'); pre.id = 'export'; pre.hidden = true; pre.textContent = PH.exportJs(world, SAVE_KEY); document.body.appendChild(pre); }
+else if (!/solve|test/.test(h)) PH.loadSaved(world, SAVE_KEY);
+view(/top/.test(h) ? 'top' : /side/.test(h) ? 'side' : /bottom/.test(h) ? 'bottom' : /end/.test(h) ? 'end' : 'iso');
+if (/test/.test(h)) document.title = 'START ' + chainTest();
+if (/solve|test/.test(h)) {
+  const r = doSolve();
+  if (/test/.test(h)) document.title += ' ### SOLVED ' + chainTest() + ' || ' + (r.converged ? 'converged ' : 'NOT converged ') + r.steps +
+    ' steps, max move ' + r.maxMove.toExponential(1) + ', stretch ' + world.threads.map(q => ((PH.length(q) / (q.L0 * (q.n - 1)) - 1) * 100).toFixed(1) + '%').join(' / ');
+}
+draw();
+(function loop() {
+  if (watching) { for (let k = 0; k < 3; k++) PH.step(world); $('solveV').textContent = 'watching: max move ' + PH.maxMove(world).toExponential(1); draw(); }
+  controls.update(); renderer.render(scene, camera); requestAnimationFrame(loop);
+})();
+</script>
+<script src="../stitch_3d/start_mark.js"></script>
+<script src="../stackcollider.js"></script>
+</body>
+</html>

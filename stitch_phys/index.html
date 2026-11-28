@@ -1,0 +1,70 @@
+<!doctype html>
+<html>
+<head>
+<meta charset="utf-8">
+<title>Physics hub</title>
+<!-- Hub of the PHYSICAL stitch models (thread solver ph_solver.js) and the thread toys: list on the right, the
+     selected page in the frame. The hand models have their own hub: ..\stitch_3d\index.html. Add new pages to PAGES. -->
+<style>
+  html, body { margin: 0; height: 100%; font-family: Arial, sans-serif; background: #f4f6f8; overflow: hidden; }
+  #view { position: absolute; top: 0; left: 0; bottom: 0; border: 0; width: calc(100% - 260px); height: 100%; }
+  #hub { position: absolute; top: 0; right: 0; width: 260px; height: 100%; box-sizing: border-box; overflow-y: auto;
+         background: #fff; border-left: 1px solid #ccc; padding: 10px 0; font-size: 14px; }
+  h3 { margin: 4px 14px 2px; font-size: 15px; }
+  .sub { margin: 0 14px 8px; font-size: 12px; color: #888; }
+  .grp { margin: 12px 14px 4px; color: #888; font-size: 12px; text-transform: uppercase; letter-spacing: .04em; }
+  a { display: block; padding: 5px 14px; color: #222; text-decoration: none; border-left: 4px solid transparent; }
+  a:hover { background: #eef3f8; }
+  a.on { background: #e3f0fd; border-left-color: #1E88E5; font-weight: bold; }
+  a.out { color: #1565C0; font-size: 13px; }
+  .ok { color: #2e7d32; }
+</style>
+</head>
+<body>
+<iframe id="view"></iframe>
+<div id="hub">
+  <div id="list"></div>
+</div>
+<script>
+// [key, page, caption]
+const PAGES = [
+  ['Thread toys'],
+  ['toy3d', '../toys/thread_toy_3d.html', 'toy 3D · rings (experimental)'],
+  ['toy2d', '../toys/thread_toy_2d.html', 'toy 2D · posts'],
+  ['Stitches'],
+  ['ph_301', 'ph_301.html', '301 · lockstitch'],
+  ['ph_301_2N', 'ph_301_2N.html', '301 · 2N twin needle'],
+  ['ph_304_1Z', 'ph_304_1Z.html', '304 · 1Z zigzag'],
+  ['ph_304_3Z', 'ph_304_3Z.html', '304 · 3Z 3-step zigzag'],
+  ['ph_401', 'ph_401.html', '401 · double chainstitch'],
+  ['ph_406', 'ph_406.html', '406 · 2-needle chainstitch'],
+  ['ph_407', 'ph_407.html', '407 · 3-needle chainstitch'],
+  ['ph_602', 'ph_602.html', '602 · 2-needle cover stitch'],
+  ['ph_605', 'ph_605.html', '605 · 3-needle cover stitch'],
+  ['ph_607', 'ph_607.html', '607 · 4-needle cover stitch'],
+  ['ph_502', 'ph_502.html', '502 · 2-thread overedge'],
+  ['ph_502_ROLL', 'ph_502_ROLL.html', '502 · rolled edge'],
+  ['ph_503', 'ph_503.html', '503 · 2-thread overedge'],
+  ['ph_503_FLAT', 'ph_503_FLAT.html', '503 · flat seam'],
+  ['ph_504', 'ph_504.html', '504 · 3-thread overedge'],
+  ['ph_514', 'ph_514.html', '514 · 4-thread, 2 needles'],
+];
+const list = document.getElementById('list'), frame = document.getElementById('view'), links = {}, pages = {};
+for (const [key, page, caption] of PAGES) {
+  if (!page) { const g = document.createElement('div'); g.className = 'grp'; g.textContent = key; list.appendChild(g); continue; }
+  const a = document.createElement('a');
+  a.href = '#' + key;
+  a.textContent = caption;
+  list.appendChild(a); links[key] = a; pages[key] = page;
+}
+function show() {
+  const key = location.hash.slice(1) in links ? location.hash.slice(1) : 'ph_401';
+  frame.src = pages[key];
+  for (const k in links) links[k].classList.toggle('on', k === key);
+  document.title = 'Physics hub · ' + key;
+}
+addEventListener('hashchange', show);
+show();
+</script>
+</body>
+</html>

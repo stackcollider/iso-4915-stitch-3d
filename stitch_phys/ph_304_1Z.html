@@ -1,0 +1,41 @@
+<!doctype html>
+<html>
+<head>
+<meta charset="utf-8">
+<title>ph 304_1Z physics</title>
+<!-- Physical model of ISO 304_1Z: start geometry = the accepted hand model results\stitch_3d$2.html, both threads of
+     every line tightened by the thread solver. Shared page code: ph_lock_page.js, solver: ph_solver.js. -->
+<style>
+  body { margin: 0; font-family: Arial, sans-serif; background: #f4f6f8; overflow: hidden; }
+  #ui { position: absolute; top: 10px; left: 10px; background: #fff; padding: 10px 12px; border: 1px solid #ccc;
+        border-radius: 6px; font-size: 14px; line-height: 1.8; }
+  button { margin: 0 2px; padding: 2px 8px; cursor: pointer; }
+  .note { color: #888; font-size: 12px; }
+  #info { position: absolute; left: 12px; bottom: 10px; font-size: 13px; color: #555; }
+</style>
+</head>
+<body>
+<div id="ui">
+  <b>ph 304_1Z · physics</b> <span class="note">(zigzag lockstitch: width 5 mm, 9 stitches/cm)</span><br>
+  View: <button data-view="iso">3D</button><button data-view="top">face</button><button data-view="bottom">back</button>
+  <button data-view="side">side</button><button data-view="end">section</button><br>
+  <span id="solveV" hidden></span>
+  <label><input id="twist" type="checkbox" checked> twisted thread</label>
+  <label><input id="needle" type="checkbox" checked> needle</label> <label><input id="bobbin" type="checkbox" checked> bobbin</label><br>
+  <span class="note">mouse: rotate · wheel: zoom · right button: pan</span>
+</div>
+<div id="info"></div>
+<script src="https://cdnjs.cloudflare.com/ajax/libs/three.js/r128/three.min.js"></script>
+<script src="https://cdn.jsdelivr.net/npm/three@0.128.0/examples/js/controls/OrbitControls.js"></script>
+<script src="ph_solver.js"></script>
+<script src="saved/ph_304_1Z.js"></script>
+<script src="ph_lock_page.js"></script>
+<script>
+// as hand 304_1Z: punctures alternate left / right, feed 10/9 mm per puncture, width 5 mm, lock follows the thread
+const MM = 1.5, L = 10 / 9 * MM, N = 14, W = 5 * MM;
+runLockPage({ key: 'ph_304_1Z', h: 0.05, lines: [{ punct: Array.from({ length: N }, (_, i) => [i * L, i % 2 ? -W / 2 : W / 2]) }] });
+</script>
+<script src="../stitch_3d/start_mark.js"></script>
+<script src="../stackcollider.js"></script>
+</body>
+</html>
