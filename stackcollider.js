@@ -1,5 +1,5 @@
 // Shared by every page: the STACKCOLLIDER mark (bottom right, links to the GitHub profile) and, on the stitch
-// pages, the "Schematic | Physics" switch at the top centre.
+// pages, the "Schematic | Physics" switch at the top right.
 // Schematic pages live in stitch_3d/, physics pages in stitch_phys/ (ph_<code>.html).
 (function () {
   const base = document.currentScript.src.replace(/[^/]*$/, '');
@@ -24,18 +24,19 @@
 
   const css = document.createElement('style');
   css.textContent =
-    '#ui { max-width: max(260px, calc(50vw - 150px)); }' +
-    '#scSwitch { position: absolute; top: 10px; left: 50%; transform: translateX(-50%); display: flex; z-index: 20;' +
+    '#ui { max-width: max(240px, calc(100vw - 310px)); }' +
+    '#scSwitch { position: absolute; top: 10px; right: 14px; display: flex; z-index: 20;' +
     '  border: 1px solid #1565C0; border-radius: 8px; overflow: hidden; font: 600 15px Arial, sans-serif; box-shadow: 0 1px 4px rgba(0,0,0,.15); }' +
     '#scSwitch a { padding: 7px 18px; color: #1565C0; background: #fff; text-decoration: none; cursor: pointer; }' +
     '#scSwitch a.on { background: #1E88E5; color: #fff; cursor: default; }' +
-    '#scSwitch a:not(.on):hover { background: #E3F2FD; }';
+    '#scSwitch a:not(.on):hover { background: #E3F2FD; }' +
+    '@media (max-width: 560px) { #scSwitch { top: auto; bottom: 64px; } #ui { max-width: calc(100vw - 20px); } }';
   document.head.appendChild(css);
 
   // opened inside a hub: go to the other hub with the same stitch selected; opened directly: open the pair page
   const go = toPhysics => {
     const hub = new URL(toPhysics ? '../stitch_phys/index.html#' + phys : '../stitch_3d/index.html#' + schem, location.href).href;
-    if (window.top !== window) window.top.location.href = hub; else location.href = (toPhysics ? phys : schem) + '.html';
+    if (window.parent !== window) window.parent.location.href = hub; else location.href = (toPhysics ? phys : schem) + '.html';
   };
   const bar = document.createElement('div'); bar.id = 'scSwitch';
   for (const [label, p] of [['Schematic', false], ['Physics', true]]) {
