@@ -1,0 +1,437 @@
+<!doctype html>
+<html>
+<head>
+<meta charset="utf-8">
+<title>Thread toy 3D</title>
+<!-- Thread physics toy in 3D: same solver as thread_toy.html (Verlet + constraint projection: segment length,
+     bending, posts, thread-thread contact, table, auto tighten, solve). Pins = vertical posts on a table. -->
+<style>
+  body { margin: 0; font-family: Arial, sans-serif; background: #f4f6f8; overflow: hidden; }
+  #ui { position: absolute; top: 10px; left: 10px; background: #fff; padding: 7px 10px; border: 1px solid #ccc;
+        border-radius: 6px; font-size: 12px; line-height: 1.55; max-width: 300px; }
+  input[type=range] { vertical-align: middle; width: 100px; height: 14px; }
+  button { margin: 0 2px; padding: 1px 7px; font-size: 12px; cursor: pointer; }
+  .note { color: #888; font-size: 11px; }
+  #fold { cursor: pointer; user-select: none; display: inline-block; width: 16px; color: #555; }
+  #info { position: absolute; left: 12px; bottom: 10px; font-size: 13px; color: #555; }
+</style>
+</head>
+<body>
+<div id="ui">
+  <span id="fold" title="collapse / expand">▾</span><b>Thread toy 3D</b> <span style="color:#B23A2E">experimental</span> <span class="note">· rings</span> <span class="note">(thread physics sandbox)</span><br>
+<div id="uiBody">
+  Pull (thread length): <input id="pull" type="range" min="40" max="300" value="100"> <span id="pullV">100 %</span><br>
+  Bending stiffness: <input id="bend" type="range" min="0" max="100" value="0"> <span id="bendV">0</span><br>
+  Ring thickness: <input id="pin" type="range" min="2" max="20" value="6"> <span id="pinV">6</span><br>
+  Ring radius: <input id="ringR" type="range" min="20" max="90" value="40"> <span id="ringRV">40</span><br>
+  Gap thread ↔ ring: <input id="gap" type="range" min="0" max="20" value="4"> <span id="gapV">4 px</span><br>
+  Gap thread ↔ thread: <input id="gapT" type="range" min="0" max="20" value="2"> <span id="gapTV">2 px</span><br>
+  <label><input id="auto" type="checkbox" checked> auto tighten</label>
+  <label><input id="twist" type="checkbox" checked> twisted thread</label>
+  pitch <input id="pitch" type="range" min="10" max="120" value="45" style="width:90px"> <span id="pitchV">45</span><br>
+  <button id="reset">reset</button> <button id="solve">solve</button> <span id="solveV" class="note"></span><br>
+  View: <button data-view="iso">3D</button><button data-view="top">top</button><button data-view="side">side</button><br>
+  <span class="note">left drag: a thread end (grey cube) or a ring (Shift: up/down, Ctrl: rotate) — the thread itself is not grabbed<br>
+  left drag elsewhere: rotate · wheel: zoom · right drag: pan</span>
+</div>
+</div>
+<div id="info"></div>
+<script src="https://cdnjs.cloudflare.com/ajax/libs/three.js/r128/three.min.js"></script>
+<script src="https://cdn.jsdelivr.net/npm/three@0.128.0/examples/js/controls/OrbitControls.js"></script>
+<script>
+// ---------- physics (units = px of the 2D toy; z = height of the thread centre above lying on the table) ----------
+const NP = 300, TR = 7, LIFT = 3 * TR, GRAV = 0;      // the thread is weightless (user): no sag, tension only
+let pins, P, O, L0, L0full, ends, DAMP = 0.9, drag = null;
+const $ = id => document.getElementById(id);
+const pull = $('pull'), bend = $('bend'), pinS = $('pin'), gapS = $('gap'), gapT = $('gapT'), autoT = $('auto');
+pull.oninput = () => { L0 = L0full * pull.value / 100; $('pullV').textContent = pull.value + ' %'; };
+bend.oninput = () => $('bendV').textContent = bend.value;
+pinS.oninput = () => { $('pinV').textContent = pinS.value; rebuildPins(); };
+const ringR = $('ringR');
+ringR.oninput = () => { $('ringRV').textContent = ringR.value; rebuildPins(); };
+gapS.oninput = () => $('gapV').textContent = gapS.value + ' px';
+gapT.oninput = () => $('gapTV').textContent = gapT.value + ' px';
+
+// RINGS (user 2026-11-28; half-rings first, then corrected to full rings): rings standing on the table (centre at
+// height RA), the thread is threaded THROUGH them; each ring plane is across the local thread direction. Render coordinates: table z = 0, thread centre
+// render z = physics z + TR.
+function reset() {
+  const ox = -380, oy = -210, H0 = +ringR.value;   // thread through the ring centres
+  const xy = [[70, 340], [150, 180], [235, 300], [335, 180], [415, 295], [540, 180], [640, 370]]
+    .map(([x, y]) => ({ x: ox + x, y: -(oy + y) }));
+  pins = xy.slice(1, -1).map((p, k) => {
+    const a = xy[k], b = xy[k + 2], dx = b.x - a.x, dy = b.y - a.y;
+    const d = Math.hypot(dx, dy);
+    return { x: p.x, y: p.y, z: H0, n: new THREE.Vector3(dx / d, dy / d, 0) };   // ring centre + plane normal
+  });
+  const pts = xy.map(p => ({ x: p.x, y: p.y, z: H0 - TR }));
+  const seg = [], acc = [0];
+  for (let i = 1; i < pts.length; i++) { seg.push(Math.hypot(pts[i].x - pts[i - 1].x, pts[i].y - pts[i - 1].y)); acc.push(acc[i - 1] + seg[i - 1]); }
+  const total = acc[acc.length - 1];
+  P = []; O = [];
+  for (let n = 0; n < NP; n++) {
+    const t = total * n / (NP - 1); let i = 1; while (i < acc.length - 1 && acc[i] < t) i++;
+    const f = (t - acc[i - 1]) / (seg[i - 1] || 1);
+    const q = { x: pts[i - 1].x + (pts[i].x - pts[i - 1].x) * f, y: pts[i - 1].y + (pts[i].y - pts[i - 1].y) * f, z: H0 - TR };
+    P.push(q); O.push({ ...q });
+  }
+  L0full = total / (NP - 1); L0 = L0full * pull.value / 100;
+  ends = [0, NP - 1];
+  pins.forEach(r => { let b = 0, bd = Infinity; P.forEach((q, i) => { const d = Math.hypot(q.x - r.x, q.y - r.y); if (d < bd) { bd = d; b = i; } }); r.s = b;
+    const k = Math.min(b + 1, NP - 1), j = Math.max(b - 1, 0);
+    r.dir = Math.sign((P[k].x - P[j].x) * r.n.x + (P[k].y - P[j].y) * r.n.y) || 1; });
+  if (typeof rebuildPins === 'function') rebuildPins();
+}
+// push a particle out of a ring (any position / orientation): closest point on the circle = centre + RA · (the
+// particle's offset projected onto the ring plane, normalised)
+function ringContact(q, ring, rmin) {
+  const RA = CFG.RA, Z = q.z + TR, n = ring.n;
+  let vx = q.x - ring.x, vy = q.y - ring.y, vz = Z - ring.z;
+  if (vx * vx + vy * vy + vz * vz > (RA + rmin) * (RA + rmin)) return;   // broad phase: far from the ring
+  const dn = vx * n.x + vy * n.y + vz * n.z; vx -= dn * n.x; vy -= dn * n.y; vz -= dn * n.z;
+  let l = Math.hypot(vx, vy, vz);
+  if (l < 1e-9) { vx = 1 - n.x * n.x; vy = -n.x * n.y; vz = -n.x * n.z; l = Math.hypot(vx, vy, vz) || 1; }
+  const cx = ring.x + vx / l * RA, cy = ring.y + vy / l * RA, cz = ring.z + vz / l * RA;
+  const dx = q.x - cx, dy = q.y - cy, dz = Z - cz, d = Math.hypot(dx, dy, dz);
+  if (d < rmin && d > 1e-6) { const k = rmin / d; q.x = cx + dx * k; q.y = cy + dy * k; q.z = cz + dz * k - TR; }
+}
+// THREADED constraint, v3 — BEAD ON THE THREAD (user: rings still jumped out). Each ring owns a point on the thread
+// at a continuous parameter s (segment index + fraction). Per pass the point only SLIDES locally (±3 segments) to
+// the place nearest to the ring centre — it can never jump to another part of the thread. That point is forced
+// into the ring plane and inside the opening (RA − rmin): the ring drags the thread, the thread never leaves.
+function threaded(ring, rmin) {
+  const RA = CFG.RA, n = ring.n, lim = Math.max(RA - rmin, 0.5), dir = ring.dir;
+  const sd = k => ((P[k].x - ring.x) * n.x + (P[k].y - ring.y) * n.y + (P[k].z + TR - ring.z) * n.z) * dir;
+  // slide locally (±3 segments): the segment that CROSSES the plane in the passage direction, crossing point
+  // nearest to the centre; the bead = that crossing point (in the plane by definition)
+  const s0 = ring.si ?? Math.floor(ring.s);
+  let bi = -1, bd = Infinity;
+  for (let i = Math.max(2, s0 - 3); i <= Math.min(NP - 4, s0 + 3); i++) {   // ends = stoppers
+    const a = sd(i), b = sd(i + 1); if (!(a <= 0 && b > 0)) continue;
+    const f = a / (a - b), d = Math.hypot(P[i].x + (P[i + 1].x - P[i].x) * f - ring.x, P[i].y + (P[i + 1].y - P[i].y) * f - ring.y,
+      P[i].z + (P[i + 1].z - P[i].z) * f + TR - ring.z);
+    if (d < bd) { bd = d; bi = i; }
+  }
+  if (bi < 0) {
+    // no crossing nearby (the thread was pushed back): restore the passage on the bead segment — its start goes to
+    // the entry side, its end to the exit side — and pull the segment towards the ring centre
+    const i = Math.min(Math.max(s0, 2), NP - 4), m = Math.min(L0 * 0.3, TR * 0.5);
+    const a = sd(i), b = sd(i + 1);
+    if (!fixed(i) && a > -m) { const c = (a + m) * dir * 0.5; P[i].x -= n.x * c; P[i].y -= n.y * c; P[i].z -= n.z * c; }
+    if (!fixed(i + 1) && b < m) { const c = (m - b) * dir * 0.5; P[i + 1].x += n.x * c; P[i + 1].y += n.y * c; P[i + 1].z += n.z * c; }
+    for (const k of [i, i + 1]) if (!fixed(k)) {
+      const dx = P[k].x - ring.x, dy = P[k].y - ring.y, dz = P[k].z + TR - ring.z, dn = dx * n.x + dy * n.y + dz * n.z;
+      const px = dx - dn * n.x, py = dy - dn * n.y, pz = dz - dn * n.z, r = Math.hypot(px, py, pz);
+      if (r > lim) { const q = (r - lim) / r * 0.5; P[k].x -= px * q; P[k].y -= py * q; P[k].z -= pz * q; }
+    }
+    ring.si = i; ring.s = i + 0.5; return;
+  }
+  ring.si = bi;
+  // keep the crossing point inside the opening: move it radially (in the plane), split over the two particles
+  const a = sd(bi), b = sd(bi + 1), f = a / (a - b), w0 = 1 - f, w1 = f;
+  ring.s = bi + f;
+  const X = P[bi].x * w0 + P[bi + 1].x * w1 - ring.x, Y = P[bi].y * w0 + P[bi + 1].y * w1 - ring.y,
+    Z = P[bi].z * w0 + P[bi + 1].z * w1 + TR - ring.z;
+  const dn = X * n.x + Y * n.y + Z * n.z, px = X - dn * n.x, py = Y - dn * n.y, pz = Z - dn * n.z, r = Math.hypot(px, py, pz);
+  if (r <= lim || r < 1e-6) return;
+  const k = (r - lim) / r, cx = px * k, cy = py * k, cz = pz * k;
+  const q0 = fixed(bi) ? 0 : w0, q1 = fixed(bi + 1) ? 0 : w1, den = q0 * q0 + q1 * q1;
+  if (den < 1e-9) return;
+  P[bi].x -= cx * q0 / den; P[bi].y -= cy * q0 / den; P[bi].z -= cz * q0 / den;
+  P[bi + 1].x -= cx * q1 / den; P[bi + 1].y -= cy * q1 / den; P[bi + 1].z -= cz * q1 / den;
+}
+// does the ring still hold the thread? (bead point in the plane and inside the opening)
+function holds(g) {
+  const i = g.si ?? Math.floor(g.s), j = i + 1, n = g.n;
+  const sd = k => ((P[k].x - g.x) * n.x + (P[k].y - g.y) * n.y + (P[k].z + TR - g.z) * n.z) * g.dir;
+  const a = sd(i), b = sd(j); if (!(a <= 0 && b > 0)) return false;
+  const f = a / (a - b), r = Math.hypot(P[i].x + (P[j].x - P[i].x) * f - g.x, P[i].y + (P[j].y - P[i].y) * f - g.y,
+    P[i].z + (P[j].z - P[i].z) * f + TR - g.z);
+  return r < +ringR.value;
+}
+const threadLen = () => { let n = 0; for (let i = 1; i < NP; i++) n += Math.hypot(P[i].x - P[i - 1].x, P[i].y - P[i - 1].y, P[i].z - P[i - 1].z); return n; };
+function autoTighten() {
+  if (!autoT.checked) return;
+  const ratio = threadLen() / (L0 * (NP - 1));
+  // shrink while slack; feed (as from a spool) only on a clear over-stretch and slowly — constraint conflicts
+  // stretch the thread locally and must not start a feed → slack → crumple loop (user: "does not settle")
+  if (ratio < 1.01) L0 *= 0.995; else if (ratio > 1.05) L0 *= 1.003;
+  L0 = Math.min(L0, L0full * 2);
+  pull.value = Math.round(L0 / L0full * 100); $('pullV').textContent = pull.value + ' %';
+}
+const fixed = i => ends.includes(i) || (drag && drag.kind === 'p' && drag.k === i);
+// rings follow their target (mouse) at a limited speed per step — a ring can never jump over the thread
+const RING_STEP = 4;
+function moveRings() {
+  for (const r of pins) {
+    const tx = r.tx ?? r.x, ty = r.ty ?? r.y, tz = r.tz ?? r.z, dx = tx - r.x, dy = ty - r.y, dz = tz - r.z, d = Math.hypot(dx, dy, dz);
+    if (d < 1e-6) continue; const k = Math.min(1, RING_STEP / d); r.x += dx * k; r.y += dy * k; r.z += dz * k;
+  }
+}
+// SLEEP: when the thread has settled (max move < 0.005 px for 30 steps) and nothing is touched, stop computing;
+// any input (mouse, slider, button) wakes it up.
+let calm = 0, asleep = false;
+const wake = () => { calm = 0; asleep = false; };
+['pointerdown', 'pointermove', 'input', 'click', 'wheel'].forEach(ev => addEventListener(ev, e => { if (ev !== 'pointermove' || drag) wake(); }, true));
+function stepIfAwake() {
+  if (asleep) return;
+  step();
+  let mv = 0; for (let i = 0; i < NP; i++) mv = Math.max(mv, Math.abs(P[i].x - O[i].x) + Math.abs(P[i].y - O[i].y) + Math.abs(P[i].z - O[i].z));
+  const ringsMoving = pins.some(r => (r.tx !== undefined && Math.hypot(r.tx - r.x, r.ty - r.y) > 1e-3) || (r.tz !== undefined && Math.abs(r.tz - r.z) > 1e-3));
+  calm = (mv < 0.005 && !drag && !ringsMoving) ? calm + 1 : 0;
+  if (calm > 30) asleep = true;
+}
+const CFG = { RA: 40 };                        // slider values read once per step (DOM reads are slow)
+function step() {
+  CFG.RA = +ringR.value;
+  moveRings();
+  autoTighten();
+  for (let i = 0; i < NP; i++) {
+    if (fixed(i)) { O[i].x = P[i].x; O[i].y = P[i].y; O[i].z = P[i].z; continue; }
+    const vx = (P[i].x - O[i].x) * DAMP, vy = (P[i].y - O[i].y) * DAMP, vz = (P[i].z - O[i].z) * DAMP;
+    O[i].x = P[i].x; O[i].y = P[i].y; O[i].z = P[i].z;
+    P[i].x += vx; P[i].y += vy; P[i].z += vz - GRAV;
+  }
+  const kb = bend.value / 100 * 0.5, rp = +pinS.value + TR + +gapS.value;
+  const skip = Math.ceil((2 * TR + +gapT.value) / L0) + 1;
+  for (let it = 0; it < 60; it++) {
+    for (let i = 0; i < NP - 1; i++) relax(i, i + 1, L0, 1);
+    if (kb > 0) for (let i = 0; i < NP - 2; i++) relax(i, i + 2, 2 * L0, kb);
+    for (let i = 0; i < NP; i++) {
+      if (fixed(i)) continue;
+      if (P[i].z < 0) P[i].z = 0;
+      for (const p of pins) ringContact(P[i], p, rp);
+    }
+    for (const p of pins) threaded(p, rp);
+    selfContact(skip);
+  }
+}
+const HSIZE = 1024, head = new Int32Array(HSIZE), nxt = new Int32Array(NP), cellX = new Int32Array(NP), cellY = new Int32Array(NP);
+const hkey = (a, b) => ((a * 73856093) ^ (b * 19349663)) & (HSIZE - 1);
+function selfContact(skip) {
+  const D = 2 * TR + +gapT.value, D2 = D * D;
+  head.fill(-1);
+  for (let i = 0; i < NP; i++) {
+    const a = Math.floor(P[i].x / D), b = Math.floor(P[i].y / D), k = hkey(a, b);
+    cellX[i] = a; cellY[i] = b; nxt[i] = head[k]; head[k] = i;
+  }
+  for (let i = 0; i < NP; i++) {
+    const pi = P[i], fi = fixed(i);
+    for (let a = -1; a <= 1; a++) for (let b = -1; b <= 1; b++) {
+      for (let j = head[hkey(cellX[i] + a, cellY[i] + b)]; j >= 0; j = nxt[j]) {
+        if (j <= i + skip) continue;
+        const pj = P[j], dx = pj.x - pi.x, dy = pj.y - pi.y, dz = pj.z - pi.z, d2 = dx * dx + dy * dy + dz * dz;
+        if (d2 >= D2 || d2 < 1e-12) continue;
+        const fj = fixed(j); if (fi && fj) continue;
+        const d = Math.sqrt(d2), c = (D - d) / d, wi = fi ? 0 : fj ? 1 : 0.5, wj = fj ? 0 : fi ? 1 : 0.5;
+        pi.x -= dx * c * wi; pi.y -= dy * c * wi; pi.z -= dz * c * wi;
+        pj.x += dx * c * wj; pj.y += dy * c * wj; pj.z += dz * c * wj;
+      }
+    }
+  }
+}
+function relax(a, b, len, k) {
+  const dx = P[b].x - P[a].x, dy = P[b].y - P[a].y, dz = P[b].z - P[a].z, d = Math.hypot(dx, dy, dz) || 1e-6,
+    diff = (d - len) / d * k, fa = fixed(a), fb = fixed(b);
+  if (fa && fb) return;
+  const wa = fa ? 0 : fb ? 1 : 0.5, wb = fb ? 0 : fa ? 1 : 0.5;
+  P[a].x += dx * diff * wa; P[a].y += dy * diff * wa; P[a].z += dz * diff * wa;
+  P[b].x -= dx * diff * wb; P[b].y -= dy * diff * wb; P[b].z -= dz * diff * wb;
+}
+function solve() {
+  const t0 = performance.now(), EPS = 0.01; let n = 0, move = Infinity, L0prev;
+  DAMP = 0.6;
+  while (n < 20000 && performance.now() - t0 < 5000) {
+    L0prev = L0; step(); n++;
+    move = 0; for (let i = 0; i < NP; i++) move = Math.max(move, Math.hypot(P[i].x - O[i].x, P[i].y - O[i].y, P[i].z - O[i].z));
+    if (move < EPS && Math.abs(L0 - L0prev) / L0 < 1e-5) break;
+  }
+  DAMP = 0.9;
+  for (let i = 0; i < NP; i++) { O[i].x = P[i].x; O[i].y = P[i].y; O[i].z = P[i].z; }
+  $('solveV').textContent = (move < EPS ? 'solved: ' : 'not converged: ') + n + ' steps, ' +
+    Math.round(performance.now() - t0) + ' ms';
+}
+
+// ---------- 3D scene ----------
+const scene = new THREE.Scene(); scene.background = new THREE.Color(0xf4f6f8);
+const camera = new THREE.PerspectiveCamera(35, innerWidth / innerHeight, 1, 5000); camera.up.set(0, 0, 1);
+const renderer = new THREE.WebGLRenderer({ antialias: true });
+renderer.setPixelRatio(devicePixelRatio); renderer.setSize(innerWidth, innerHeight);
+document.body.appendChild(renderer.domElement);
+const controls = new THREE.OrbitControls(camera, renderer.domElement);
+scene.add(new THREE.AmbientLight(0xffffff, 0.55));
+const sun = new THREE.DirectionalLight(0xffffff, 0.75); sun.position.set(-300, -500, 900); scene.add(sun);
+const table = new THREE.Mesh(new THREE.PlaneGeometry(1400, 900), new THREE.MeshStandardMaterial({ color: 0xe3e8ec }));
+scene.add(table);
+const threadMat = new THREE.MeshStandardMaterial({ color: 0xFF9F5A, roughness: 0.5 });
+// v2: TWISTED thread look (3 strands, gentle spiral) — procedural, no texture files. TubeGeometry UV: u along the
+// thread (0…1), v around the section. Turns along the thread = thread length / pitch (pitch in px, so the twist
+// does not stretch when the thread is pulled). Shading only — geometry and physics unchanged.
+// v3: realistic strands — silhouette displacement (vertex), AO in the grooves + micro fibres (colour), bump
+// mapping by screen derivatives (lights follow every strand), velvet sheen at the edges. 3 strands per turn
+// (integer → no seam on the tube), displacement ≈ 20 % of the thread radius.
+const twistMat = new THREE.MeshStandardMaterial({ color: 0xFF9F5A, roughness: 0.62, metalness: 0.03 });
+twistMat.extensions = { derivatives: true };
+twistMat.onBeforeCompile = shader => {
+  shader.uniforms.uTurns = { value: 20 };
+  shader.uniforms.uDisp = { value: 0.2 * TR };
+  shader.uniforms.uBump = { value: 6.0 };
+  twistMat.userData.shader = shader;
+  shader.vertexShader = shader.vertexShader
+    .replace('#include <common>', '#include <common>\nvarying vec2 vThreadUv;\nuniform float uTurns;\nuniform float uDisp;')
+    .replace('#include <uv_vertex>', '#include <uv_vertex>\nvThreadUv = uv;')
+    .replace('#include <begin_vertex>', `#include <begin_vertex>
+      float vPhase = (uv.x * uTurns + uv.y) * 3.0 * 3.14159265;          // 3 strands per turn
+      float vStrand = pow(abs(sin(vPhase)), 0.65);                      // plump half-round strand: 0 groove, 1 crest
+      transformed += objectNormal * (vStrand - 0.5) * uDisp;`);
+  shader.fragmentShader = shader.fragmentShader
+    .replace('#include <common>', `#include <common>
+      varying vec2 vThreadUv;
+      uniform float uTurns;
+      uniform float uBump;
+      float hash(vec2 p) { return fract(sin(dot(p, vec2(127.1, 311.7))) * 43758.5453); }
+      float noise(vec2 p) {
+        vec2 i = floor(p), f = fract(p); f = f * f * (3.0 - 2.0 * f);
+        return mix(mix(hash(i), hash(i + vec2(1.0, 0.0)), f.x), mix(hash(i + vec2(0.0, 1.0)), hash(i + vec2(1.0, 1.0)), f.x), f.y);
+      }
+      float strandAt(vec2 uv) { return pow(abs(sin((uv.x * uTurns + uv.y) * 3.0 * 3.14159265)), 0.6); }
+      float fibresAt(vec2 uv) { return noise(vec2(uv.x * uTurns * 3.0, (uv.x * uTurns + uv.y) * 65.0)); }
+      float heightAt(vec2 uv) { return strandAt(uv) * 0.85 + fibresAt(uv) * 0.15; }`)
+    .replace('#include <color_fragment>', `#include <color_fragment>
+      float strand = strandAt(vThreadUv), fibres = fibresAt(vThreadUv);
+      diffuseColor.rgb *= mix(0.45, 1.08, smoothstep(0.0, 0.55, strand)) * mix(0.88, 1.08, fibres);`)
+    .replace('#include <normal_fragment_maps>', `#include <normal_fragment_maps>
+      {
+        float h = heightAt(vThreadUv);
+        vec2 dHdxy = vec2(dFdx(h), dFdy(h));
+        vec3 vSigmaX = dFdx(-vViewPosition), vSigmaY = dFdy(-vViewPosition), vN = normal;
+        vec3 R1 = cross(vSigmaY, vN), R2 = cross(vN, vSigmaX);
+        float fDet = dot(vSigmaX, R1);
+        vec3 vGrad = sign(fDet) * (dHdxy.x * R1 + dHdxy.y * R2);
+        normal = normalize(abs(fDet) * normal - vGrad * uBump);
+      }`)
+    .replace('#include <dithering_fragment>', `
+      float fresnel = pow(1.0 - clamp(abs(dot(normalize(vViewPosition), normal)), 0.0, 1.0), 2.2);
+      gl_FragColor.rgb += diffuseColor.rgb * fresnel * 0.28;
+      #include <dithering_fragment>`);
+};
+const twistS = $('twist'), pitchS = $('pitch');
+pitchS.oninput = () => $('pitchV').textContent = pitchS.value;
+const pinMat = new THREE.MeshStandardMaterial({ color: 0x1E9BE5, roughness: 0.4 });
+const lostMat = new THREE.MeshStandardMaterial({ color: 0xE53935, roughness: 0.4 });   // ring that lost the thread
+const endMat = new THREE.MeshStandardMaterial({ color: 0x78909c });
+let threadMesh = null, pinMeshes = [], endMeshes = [];
+const PIN_H = 60;
+function rebuildPins() {
+  pinMeshes.forEach(m => scene.remove(m));
+  pinMeshes = pins.map(() => {
+    const m = new THREE.Mesh(new THREE.TorusGeometry(+ringR.value, +pinS.value, 16, 64), pinMat);
+    scene.add(m); return m;
+  });
+}
+const V3 = p => new THREE.Vector3(p.x, p.y, p.z + TR);       // thread centre: lying on the table = z + TR
+function render3d() {
+  if (threadMesh) { scene.remove(threadMesh); threadMesh.geometry.dispose(); }
+  const curve = new THREE.CatmullRomCurve3(P.map(V3));
+  const tw = twistS.checked;
+  threadMesh = new THREE.Mesh(new THREE.TubeGeometry(curve, tw ? NP * 3 : NP, TR, tw ? 20 : 10, false), tw ? twistMat : threadMat);
+  if (tw && twistMat.userData.shader) twistMat.userData.shader.uniforms.uTurns.value = threadLen() / +pitchS.value;
+  scene.add(threadMesh);
+  pins.forEach((p, k) => { const m = pinMeshes[k]; m.position.set(p.x, p.y, p.z);
+    m.quaternion.setFromUnitVectors(new THREE.Vector3(0, 0, 1), p.n);   // torus axis = ring normal
+    m.material = holds(p) ? pinMat : lostMat; });
+  if (!endMeshes.length) endMeshes = ends.map(() => { const m = new THREE.Mesh(new THREE.BoxGeometry(14, 14, 14), endMat); scene.add(m); return m; });
+  ends.forEach((k, n) => endMeshes[n].position.copy(V3(P[k])));
+  $('info').textContent = 'thread length ' + threadLen().toFixed(0) + ' px · rest length ' + (L0 * (NP - 1)).toFixed(0) + ' px';
+}
+const VIEWS = { iso: [-150, -900, 600], top: [0, -1, 1100], side: [0, -1100, 120] };
+function view(n) { camera.position.set(...VIEWS[n]); controls.target.set(0, 0, 0); controls.update(); }
+document.querySelectorAll('[data-view]').forEach(b => b.onclick = () => view(b.dataset.view));
+
+// ---------- mouse: pick a thread point or a pin in screen space, drag on a horizontal plane ----------
+const ray = new THREE.Raycaster(), ndc = new THREE.Vector2();
+function screenOf(v) { const p = v.clone().project(camera); return { x: (p.x + 1) / 2 * innerWidth, y: (1 - p.y) / 2 * innerHeight }; }
+function planePoint(e, z) {
+  ndc.set(e.clientX / innerWidth * 2 - 1, -(e.clientY / innerHeight) * 2 + 1); ray.setFromCamera(ndc, camera);
+  const t = (z - ray.ray.origin.z) / ray.ray.direction.z; return ray.ray.origin.clone().addScaledVector(ray.ray.direction, t);
+}
+renderer.domElement.addEventListener('pointerdown', e => {
+  if (e.button !== 0) return;
+  let best = null, bd = 16;
+  pins.forEach(p => {                       // a ring is picked anywhere on its circle
+    const m = pinMeshes[pins.indexOf(p)];
+    for (let k = 0; k < 24; k++) {
+      const a = k / 24 * 2 * Math.PI, w = new THREE.Vector3(+ringR.value * Math.cos(a), +ringR.value * Math.sin(a), 0)
+        .applyQuaternion(m.quaternion).add(m.position);
+      const s = screenOf(w), d = Math.hypot(s.x - e.clientX, s.y - e.clientY);
+      if (d < bd + 4) { bd = d; best = { kind: 'pin', p, sx: e.clientX, sy: e.clientY, z0: p.z }; }
+    }
+  });
+  ends.forEach(k => { const s = screenOf(V3(P[k])); const d = Math.hypot(s.x - e.clientX, s.y - e.clientY);   // user: the
+    if (d < bd) { bd = d; best = { kind: 'p', k }; } });                                                   // thread itself is not grabbed
+  if (best) { drag = best; controls.enabled = false; }
+}, true);
+addEventListener('pointermove', e => {
+  if (!drag) return;
+  if (drag.kind === 'pin') {
+    const r = drag.p, dxs = e.clientX - drag.sx, dys = e.clientY - drag.sy;
+    if (e.ctrlKey) {                       // rotate: left/right = around the vertical, up/down = tilt
+      r.n.applyAxisAngle(new THREE.Vector3(0, 0, 1), Math.max(-0.05, Math.min(0.05, dxs * 0.01)));
+      const side = new THREE.Vector3().crossVectors(r.n, new THREE.Vector3(0, 0, 1));
+      if (side.lengthSq() > 1e-6) r.n.applyAxisAngle(side.normalize(), Math.max(-0.05, Math.min(0.05, dys * 0.01)));
+      r.n.normalize(); drag.sx = e.clientX; drag.sy = e.clientY;
+    } else if (e.shiftKey) {               // up / down
+      r.tz = Math.max(0, drag.z0 - dys * 0.8);
+    } else {                               // along the table plane, at the ring's height
+      const q = planePoint(e, r.z); r.tx = q.x; r.ty = q.y; drag.z0 = r.z; drag.sy = e.clientY;
+    }
+  }
+  else { const q = planePoint(e, P[drag.k].z + TR); P[drag.k].x = q.x; P[drag.k].y = q.y; }   // a thread end
+});
+addEventListener('pointerup', () => { drag = null; controls.enabled = true; });
+addEventListener('resize', () => { camera.aspect = innerWidth / innerHeight; camera.updateProjectionMatrix(); renderer.setSize(innerWidth, innerHeight); });
+
+$('reset').onclick = () => { pull.value = 100; pull.oninput(); reset(); };
+$('solve').onclick = solve;
+reset(); rebuildPins();
+const h = location.hash; view(/top/.test(h) ? 'top' : /side/.test(h) ? 'side' : 'iso');
+if (/solve/.test(h)) solve();
+// self-test (#test): jerk ring 2 far away and rotate it within a few frames, then check every ring still holds the
+// thread (bead point in the ring plane, inside the opening). Result goes to the info line.
+if (/bench/.test(h)) {                       // #bench: cost of one solver step and of its parts
+  const T = (fn, n) => { const t = performance.now(); for (let k = 0; k < n; k++) fn(); return (performance.now() - t) / n; };
+  for (let k = 0; k < 50; k++) step();
+  const rp = +pinS.value + TR + +gapS.value, skip = Math.ceil((2 * TR + +gapT.value) / L0) + 1;
+  const tStep = T(step, 100), tRelax = T(() => { for (let i = 0; i < NP - 1; i++) relax(i, i + 1, L0, 1); }, 2000),
+    tRing = T(() => { for (let i = 0; i < NP; i++) for (const p of pins) ringContact(P[i], p, rp); }, 2000),
+    tThr = T(() => { for (const p of pins) threaded(p, rp); }, 2000), tSelf = T(() => selfContact(skip), 500),
+    tRender = T(render3d, 50);
+  document.title = 'BENCH step ' + tStep.toFixed(2) + ' ms (60 passes) | per pass: relax ' + tRelax.toFixed(3) + ' ring ' +
+    tRing.toFixed(3) + ' threaded ' + tThr.toFixed(3) + ' self ' + tSelf.toFixed(3) + ' ms | render ' + tRender.toFixed(2) + ' ms';
+}
+if (/test/.test(h)) {
+  const r = pins[1];
+  r.ty = r.y + 400; r.tz = r.z + 80; for (let f = 0; f < 10; f++) { r.n.applyAxisAngle(new THREE.Vector3(0, 0, 1), 0.05); step(); }
+  const r3 = pins[3];                       // user case: ring pulled back against the passage direction
+  r3.tx = r3.x - r3.n.x * r3.dir * 200; r3.ty = r3.y - r3.n.y * r3.dir * 200;
+  for (let f = 0; f < 300; f++) step();
+  const res = pins.map((g, k) => {
+    const i = Math.floor(g.s), f = g.s - i, j = Math.min(i + 1, NP - 1);
+    const X = P[i].x * (1 - f) + P[j].x * f - g.x, Y = P[i].y * (1 - f) + P[j].y * f - g.y, Z = P[i].z * (1 - f) + P[j].z * f + TR - g.z;
+    const dn = X * g.n.x + Y * g.n.y + Z * g.n.z, r = Math.hypot(X - dn * g.n.x, Y - dn * g.n.y, Z - dn * g.n.z);
+    return 'ring' + (k + 1) + ': plane ' + dn.toFixed(2) + ' r ' + r.toFixed(1) + (holds(g) ? ' OK' : ' LOST');
+  });
+  let mv = 0; step(); for (let i = 0; i < NP; i++) mv = Math.max(mv, Math.hypot(P[i].x - O[i].x, P[i].y - O[i].y, P[i].z - O[i].z));
+  document.title = 'TEST ' + res.join(' | ') + ' || max move ' + mv.toFixed(3) + ' px, stretch ' +
+    ((threadLen() / (L0 * (NP - 1)) - 1) * 100).toFixed(1) + ' %, length ' + (L0 / L0full * 100).toFixed(0) + ' %';
+}
+(function loop() { const was = asleep; stepIfAwake(); if (!was) render3d(); controls.update(); renderer.render(scene, camera);
+  $('info').dataset.sleep = asleep; requestAnimationFrame(loop); })();
+</script>
+<script>
+(function () { const b = document.getElementById("uiBody"), f = document.getElementById("fold");
+  f.onclick = () => { const hide = b.style.display !== "none"; b.style.display = hide ? "none" : ""; f.textContent = hide ? "▸" : "▾"; }; })();
+</script>
+<script src="../stackcollider.js"></script>
+</body>
+</html>
