@@ -2,65 +2,11 @@
 <html>
 <head>
 <meta charset="utf-8">
-<title>Stitch 3D hub</title>
-<!-- Hub: list of all stitch 3D models on the right, the selected model in the frame. Add new models to STITCHES. -->
-<style>
-  html, body { margin: 0; height: 100%; font-family: Arial, sans-serif; background: #f4f6f8; overflow: hidden; }
-  #view { position: absolute; top: 0; left: 0; right: 260px; bottom: 0; border: 0; width: calc(100% - 260px); height: 100%; }
-  #hub { position: absolute; top: 0; right: 0; width: 260px; height: 100%; box-sizing: border-box; overflow-y: auto;
-         background: #fff; border-left: 1px solid #ccc; padding: 10px 0; font-size: 14px; }
-  h3 { margin: 4px 14px 8px; font-size: 15px; }
-  .grp { margin: 12px 14px 4px; color: #888; font-size: 12px; text-transform: uppercase; letter-spacing: .04em; }
-  a { display: block; padding: 5px 14px; color: #222; text-decoration: none; border-left: 4px solid transparent; }
-  a:hover { background: #eef3f8; }
-  a.on { background: #e3f0fd; border-left-color: #1E88E5; font-weight: bold; }
-  .ok { color: #2e7d32; }
-</style>
+<title>ISO 4915 stitches</title>
+<!-- The list and the logic are shared by both hubs: ../hub.js (edit the stitch list there). -->
 </head>
 <body>
-<iframe id="view"></iframe>
-<div id="hub"><h3>Stitches</h3><div id="list"></div></div>
-<script>
-// [file, caption]
-const STITCHES = [
-  ['Class 300 · lockstitch'],
-  ['301', '301 · lockstitch'],
-  ['301_2N', '301 · 2N twin needle'],
-  ['304_1Z', '304 · 1Z zigzag'],
-  ['304_3Z', '304 · 3Z 3-step zigzag'],
-  ['Class 400 · chainstitch'],
-  ['401', '401 · double chainstitch'],
-  ['406', '406 · 2-needle chainstitch'],
-  ['407', '407 · 3-needle chainstitch'],
-  ['Class 600 · cover stitch'],
-  ['602', '602 · 2-needle cover stitch'],
-  ['605', '605 · 3-needle cover stitch'],
-  ['607', '607 · 4-needle cover stitch'],
-  ['Class 500 · overedge'],
-  ['502_OV', '502 · base'],
-  ['502_ROLL', '502 · rolled edge'],
-  ['503_OV', '503 · base'],
-  ['503_FLAT', '503 · flat seam'],
-  ['504_OV', '504 · 3-thread'],
-  ['514_OV', '514 · 4-thread, 2 needles'],
-];
-const DIR = location.href.match(/^(.*\/stitch_3d)(?:[\/?#]|$)/)[1] + '/';   // robust against /stitch_3d without a slash
-const list = document.getElementById('list'), frame = document.getElementById('view'), links = {};
-for (const [file, caption] of STITCHES) {
-  if (!caption) { const g = document.createElement('div'); g.className = 'grp'; g.textContent = file; list.appendChild(g); continue; }
-  const a = document.createElement('a');
-  a.href = '#' + file;
-  a.textContent = caption;
-  list.appendChild(a); links[file] = a;
-}
-function show() {
-  const file = location.hash.slice(1) in links ? location.hash.slice(1) : '301';
-  frame.src = DIR + file + '.html';
-  for (const k in links) links[k].classList.toggle('on', k === file);
-  document.title = 'Stitch 3D hub · ' + file;
-}
-addEventListener('hashchange', show);
-show();
-</script>
+<script>window.HUB_MODE = '3d';</script>
+<script src="../hub.js"></script>
 </body>
 </html>
