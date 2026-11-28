@@ -34,7 +34,7 @@
 
   // opened inside a hub: go to the other hub with the same stitch selected; opened directly: open the pair page
   const go = toPhysics => {
-    const hub = toPhysics ? '../stitch_phys/index.html#' + phys : '../stitch_3d/index.html#' + schem;
+    const hub = new URL(toPhysics ? '../stitch_phys/index.html#' + phys : '../stitch_3d/index.html#' + schem, location.href).href;
     if (window.top !== window) window.top.location.href = hub; else location.href = (toPhysics ? phys : schem) + '.html';
   };
   const bar = document.createElement('div'); bar.id = 'scSwitch';

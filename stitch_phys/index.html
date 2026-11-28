@@ -49,6 +49,7 @@ const PAGES = [
   ['ph_504', 'ph_504.html', '504 · 3-thread overedge'],
   ['ph_514', 'ph_514.html', '514 · 4-thread, 2 needles'],
 ];
+const DIR = location.href.match(/^(.*\/stitch_phys)(?:[\/?#]|$)/)[1] + '/';   // robust against /stitch_phys without a slash
 const list = document.getElementById('list'), frame = document.getElementById('view'), links = {}, pages = {};
 for (const [key, page, caption] of PAGES) {
   if (!page) { const g = document.createElement('div'); g.className = 'grp'; g.textContent = key; list.appendChild(g); continue; }
@@ -59,7 +60,7 @@ for (const [key, page, caption] of PAGES) {
 }
 function show() {
   const key = location.hash.slice(1) in links ? location.hash.slice(1) : 'ph_401';
-  frame.src = pages[key];
+  frame.src = new URL(pages[key], DIR).href;
   for (const k in links) links[k].classList.toggle('on', k === key);
   document.title = 'Physics hub · ' + key;
 }
