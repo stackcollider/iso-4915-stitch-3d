@@ -1,0 +1,10 @@
+{
+  "name": "iso-4915-stitch-3d",
+  "version": "1.0.0",
+  "private": true,
+  "description": "ISO 4915 sewing stitches in 3D: the thread march. Static HTML, no build step.",
+  "license": "MIT",
+  "scripts": {
+    "start": "npx --yes serve ."
+  }
+}
