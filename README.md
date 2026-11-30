@@ -8,15 +8,6 @@ Open `index.html` in a browser, or try it online: **[StackBlitz](https://stackbl
 
 > Keywords: ISO 4915, ASTM D6193, типы стежков, строчка, швейные машины, цепной стежок, краеобметочный стежок, плоский шов.
 
-## Two groups of screens
-
-| Group | What you see | Folder |
-|---|---|---|
-| **Schematic** | Hand-drawn thread paths: every thread is a clear tube, you can show or hide threads and change width, density, needle gauge. The fastest way to understand the formation. | [`stitch_3d/`](stitch_3d/) |
-| **March** | The same stitches after the threads are pulled tight by the **thread march**: a geometric method with no physics engine. Plus the toys that explain the method step by step. | [`march/`](march/) |
-
-Every schematic screen has a **Schematic | March** switch at the top, so the same stitch can be compared in both views.
-
 ## Stitches
 
 | Class | Stitches |
@@ -41,16 +32,16 @@ Sewing threads as taut contact polylines, solved stitch by stitch from the start
 5. Conditions may change along the seam (thicker plies, another tension) and the seam remembers how each stitch was formed.
 
 The method does not find the topology of a stitch: the order of the threads and the interlocks are given (here:
-drawn by hand in `stitch_3d/`). It finds how the threads lie for that topology. There are no forces in newtons, no thread
+drawn by hand). It finds how the threads lie for that topology. There are no forces in newtons, no thread
 elasticity or bending stiffness and no sewing dynamics; friction is modelled only at the lockstitch interlock (Euler).
 
-Open [`march/index.html`](march/index.html): seven demos from one thread round obstacles to the lockstitch 301 and the
+Open [`index.html`](index.html): seven demos from one thread round obstacles to the lockstitch 301 and the
 chainstitch 401 in 3D, and calculated drafts for all the stitch types above. Each demo is a single HTML file.
 
 ## Version 1: particle solver
 
-The first version tightened the threads with a small particle solver (position-based dynamics, Verlet integration).
-It is kept in history: tag [`v1-particle-solver`](https://github.com/stackcollider/iso-4915-stitch-3d/tree/v1-particle-solver).
+The first version had hand-drawn schematic models of every stitch and tightened the threads with a small particle
+solver (position-based dynamics, Verlet integration). It is kept in history: tag [`v1-particle-solver`](https://github.com/stackcollider/iso-4915-stitch-3d/tree/v1-particle-solver).
 
 ## Conventions
 
