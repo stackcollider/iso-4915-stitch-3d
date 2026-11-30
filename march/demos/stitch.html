@@ -59,7 +59,7 @@
 //                  the march: free point chains, shortening, contacts thread↔thread (grid), fabric boxes with holes
 const APP_VERSION = 'd1.0';
 const $ = id => document.getElementById(id);
-const KEY = new URLSearchParams(location.search).get('s') || '301';
+const KEY = new URLSearchParams(location.search).get('s') || new URLSearchParams(location.hash.slice(1)).get('s') || '301';   // the hash survives a redirect that drops the query
 const tag = document.createElement('script'); tag.src = 'data/' + KEY + '.js'; tag.onload = () => init(); tag.onerror = () => { $('info').textContent = 'no data for ' + KEY; };
 document.head.appendChild(tag);
 

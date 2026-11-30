@@ -1,6 +1,10 @@
 <!doctype html>
 <html lang="en">
 <head>
+<script>
+// behind servers that strip ".html" (StackBlitz) the page may be opened as /march (no slash): keep the relative paths right
+if (!/\/$|\.html$/.test(location.pathname)) document.write('<base href="' + location.pathname + '/">');
+</script>
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
 <title>Thread March</title>
@@ -41,7 +45,7 @@
 <body>
 <iframe id="view"></iframe>
 <div id="loading" class="off"><div class="spin"></div><span>Loading and computing the seam…</span></div>
-<div id="hub"><h3>Thread March</h3><div class="sub">sewing threads, stitch by stitch</div><div id="list"></div>
+<div id="hub"><h3>Thread March</h3><div class="sub">sewing threads, stitch by stitch</div><a href="../stitch_3d/index.html" target="_top" style="border-left-color:transparent">&larr; Schematic hand-drawn models</a><div id="list"></div>
   <div id="foot"><img src="assets/stackcollider.png" alt="StackCollider logo"><div><b>StackCollider</b><br><a href="https://dev.to/stackcollider" target="_blank" rel="noopener">dev.to</a> · <a href="https://github.com/stackcollider" target="_blank" rel="noopener">GitHub</a> · <a href="https://www.youtube.com/@StackCollider" target="_blank" rel="noopener">YouTube</a></div></div></div>
 <script>
 const DEMOS = [
@@ -90,7 +94,7 @@ const cap = document.createElement('div'); cap.className = 'cap'; list.appendChi
 let current = '';
 function show(file) {
   current = file; cap.textContent = NAME[file] || '';
-  loading.classList.remove('off'); view.src = 'demos/' + file.replace(/^([^?]*)/, '$1.html'); location.hash = file;
+  loading.classList.remove('off'); view.src = 'demos/' + file.replace(/^([^?]*)/, '$1.html') + (/\?s=/.test(file) ? '#s=' + file.split('?s=')[1] : ''); location.hash = file;
   for (const a of list.querySelectorAll('a')) a.classList.toggle('on', a.getAttribute('href') === '#' + file);
 }
 show(location.hash ? location.hash.slice(1) : '7-rings-3d');

@@ -40,15 +40,16 @@
   const group = (title, items) => {
     const g = document.createElement('div'); g.className = 'grp'; g.textContent = title; hub.appendChild(g);
     for (const [key, url, caption] of items) {
-      const a = document.createElement('a'); a.href = '#' + key; a.textContent = caption;
-      hub.appendChild(a); links[key] = a; urls[key] = new URL(url, DIR).href;
+      const a = document.createElement('a'); a.textContent = caption; hub.appendChild(a);
+      if (key === 'march') { a.href = new URL(url, DIR).href; a.target = '_top'; continue; }   // another hub: open as the page
+      a.href = '#' + key; links[key] = a; urls[key] = new URL(url, DIR).href;
     }
   };
   group('Thread march', MARCH);
   for (const [title, items] of GROUPS)
     group(title, items.map(([s, p, c]) => { return [s, s + '.html', c]; }));
 
-  const first = Object.keys(urls)[1];                                     // first stitch (after the march link)
+  const first = Object.keys(urls)[0];                                     // the first stitch
   function show() {
     const key = location.hash.slice(1) in links ? location.hash.slice(1) : first;
     frame.src = urls[key];
