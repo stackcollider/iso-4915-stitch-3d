@@ -1,8 +1,7 @@
-// One hub for both groups of screens: the same list, the same look. The page that includes it sets
-// window.HUB_MODE = '3d' (schematic, folder stitch_3d) or 'phys' (physics, folder stitch_phys).
+// Hub of the schematic stitch screens (folder stitch_3d), plus a link to the thread-march demos (folder march).
 (function () {
-  const MODE = window.HUB_MODE, FOLDER = MODE === 'phys' ? 'stitch_phys' : 'stitch_3d';
-  // [schematic page, physics page, caption]
+  const FOLDER = 'stitch_3d';
+  // [page, physics page (unused), caption]
   const GROUPS = [
     ['Class 300 · lockstitch', [
       ['301', 'ph_301', '301 · lockstitch'], ['301_2N', 'ph_301_2N', '301 · 2N twin needle'],
@@ -18,8 +17,7 @@
       ['503_OV', 'ph_503', '503 · 2-thread overedge'], ['503_FLAT', 'ph_503_FLAT', '503 · flat seam'],
       ['504_OV', 'ph_504', '504 · 3-thread overedge'], ['514_OV', 'ph_514', '514 · 4-thread, 2 needles']]],
   ];
-  const TOYS = [['toy3d', '../toys/thread_toy_3d.html', 'toy 3D · rings (experimental)'],
-                ['toy2d', '../toys/thread_toy_2d.html', 'toy 2D · posts']];
+  const MARCH = [['march', '../march/index.html', 'Thread march · calculated stitches']];
 
   // folder taken from the page's own address: servers may redirect /x/index.html to /x (no slash)
   const DIR = location.href.match(new RegExp('^(.*/' + FOLDER + ')(?:[/?#]|$)'))[1] + '/';
@@ -46,16 +44,16 @@
       hub.appendChild(a); links[key] = a; urls[key] = new URL(url, DIR).href;
     }
   };
-  group('Thread toys', TOYS);
+  group('Thread march', MARCH);
   for (const [title, items] of GROUPS)
-    group(title, items.map(([s, p, c]) => { const k = MODE === 'phys' ? p : s; return [k, k + '.html', c]; }));
+    group(title, items.map(([s, p, c]) => { return [s, s + '.html', c]; }));
 
-  const first = Object.keys(urls)[2];                                     // first stitch (after the two toys)
+  const first = Object.keys(urls)[1];                                     // first stitch (after the march link)
   function show() {
     const key = location.hash.slice(1) in links ? location.hash.slice(1) : first;
     frame.src = urls[key];
     for (const k in links) links[k].classList.toggle('on', k === key);
-    document.title = (MODE === 'phys' ? 'Physics' : 'Schematic') + ' · ' + key;
+    document.title = 'Schematic · ' + key;
   }
   addEventListener('hashchange', show);
   show();

@@ -1,0 +1,498 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Thread March 2D Two</title>
+<style>
+  :root { --bg: #f6f5f1; --panel: #ffffff; --ink: #222; --muted: #777; --line: #ddd; }
+  * { box-sizing: border-box; }
+  html, body { margin: 0; height: 100%; background: var(--bg); color: var(--ink); font: 13px/1.4 system-ui, sans-serif; }
+  #wrap { display: flex; height: 100%; }
+  #cv { flex: 1; min-width: 0; width: 0; height: 100%; display: block; cursor: default; }
+  #side { width: 310px; padding: 12px 14px; background: var(--panel); border-left: 1px solid var(--line); overflow-y: auto; }
+  h1 { font-size: 15px; margin: 0 0 4px; }
+  .hint { color: var(--muted); font-size: 12px; margin-bottom: 10px; }
+  label { display: block; margin-top: 8px; }
+  label span { float: right; font-variant-numeric: tabular-nums; }
+  input[type=range] { width: 100%; }
+  button { margin: 10px 6px 0 0; padding: 4px 10px; }
+  pre { background: #f2f2ee; padding: 8px; font-size: 12px; white-space: pre-wrap; margin-top: 12px; }
+  .ta { color: #1e88e5; font-weight: 600; } .tb { color: #d81b60; font-weight: 600; }
+  #ver, #save, #replay, #load, #logInfo { display: none !important; }
+</style>
+</head>
+<body>
+<div id="wrap">
+  <canvas id="cv"></canvas>
+  <div id="side">
+    <h1>Thread march 2D — step 2 <small id="ver" style="color:#999;font-weight:normal"></small></h1>
+    <div class="hint">
+      Two threads: <span class="ta">A</span> (needle) and <span class="tb">B</span> (bobbin), each with its own tension.
+      Inside one thread the tension is the same; the interlock K is pulled by both. Ends S are fixed, ends E are the feeds.
+      Drag ends and circles; click a circle = flip; wheel = radius; Del = remove.
+    </div>
+    <label>Tension <span class="ta">T_A</span> <span id="vTa"></span><input id="ta" type="range" min="0.1" max="5" step="0.05" value="1"></label>
+    <label>Tension <span class="tb">T_B</span> <span id="vTb"></span><input id="tb" type="range" min="0.1" max="5" step="0.05" value="1"></label>
+    <label>Thread diameter d, mm <span id="vTd"></span><input id="td" type="range" min="0.05" max="1" step="0.05" value="0.25"></label>
+    <label>Arc tolerance ε, mm <span id="vEps"></span><input id="eps" type="range" min="-3" max="0" step="0.05" value="-1.7"></label>
+    <label>N min per arc <span id="vNmin"></span><input id="nmin" type="range" min="1" max="10" step="1" value="2"></label>
+    <label>N max per arc <span id="vNmax"></span><input id="nmax" type="range" min="2" max="200" step="1" value="64"></label>
+    <label><input id="showNodes" type="checkbox"> show polyline nodes</label>
+    <button id="add">Add circle</button><button id="zero">Zero ΔL</button><button id="reset">Reset</button>
+    <div><button id="save">Save log</button><button id="replay">Replay</button><button id="load">Load log</button><input id="file" type="file" accept=".json" hidden></div>
+    <div class="hint" id="logInfo">Reset starts a new log. Repeat the error, Save log + screenshot.</div>
+    <pre id="info"></pre>
+  </div>
+</div>
+<script>
+const APP_VERSION = '2.0';
+// ---- model (world units = mm, y up) ----
+let BORN = 0;                              // hook age counter (wrap layers)
+// Scene: four circles = places where the threads go round (upper row for A, lower row for B);
+// A comes from above, dips down and goes round B; B comes from below, rises and goes round A → interlock K.
+const INIT = () => {
+  const circles = [ { x: -12, y: 4, r: 2, s: -1 }, { x: 12, y: 4, r: 2, s: -1 }, { x: -12, y: -4, r: 2, s: 1 }, { x: 12, y: -4, r: 2, s: 1 } ];
+  const k = { x: 0, y: 0, nx: 0, ny: 1 };              // normal from pass A to pass B: A lies under B
+  const A = { name: 'A', color: '#1e88e5', S: { x: -40, y: 8 }, E: { x: 40, y: 8 }, tid: 'ta',
+    chain: [ { type: 'c', c: circles[0], s: -1, born: BORN++ }, { type: 'k', k, role: -1 }, { type: 'c', c: circles[1], s: -1, born: BORN++ } ] };
+  const B = { name: 'B', color: '#d81b60', S: { x: -40, y: -8 }, E: { x: 40, y: -8 }, tid: 'tb',
+    chain: [ { type: 'c', c: circles[2], s: 1, born: BORN++ }, { type: 'k', k, role: 1 }, { type: 'c', c: circles[3], s: 1, born: BORN++ } ] };
+  k.ta = A; k.tb = B;
+  return { circles, threads: [A, B], knots: [k] };
+};
+let M = INIT();
+const $ = id => document.getElementById(id);
+const P = () => ({ eps: Math.pow(10, +$('eps').value), nmin: +$('nmin').value,
+  nmax: Math.max(+$('nmax').value, +$('nmin').value), td: +$('td').value });
+const T = th => +$(th.tid).value;                     // tension of a thread (one for the whole thread)
+const allHooks = () => M.threads.flatMap(th => th.chain);
+const ends = () => M.threads.flatMap(th => [th.S, th.E]);
+
+// clearance rules: circle–circle gap ≥ 2d, a thread end ≥ d from any circle; real wrap arcs keep ≥ d from other circles
+const bodyR = o => o.r ? o.r + allHooks().reduce((n, q) => q.c === o ? Math.max(n, (q.layer || 0) + 1) : n, 0) * P().td : 0;
+function minGap(a, b) { const d = P().td; return a.r + b.r + (a.r && b.r ? 2 * d : d); }
+function wrapArcs() {                       // current wrap arcs of all threads: {c, x, y, R, a0, s, th}
+  const out = [];
+  for (const th of M.threads) {
+    const els = elems(th), sp = spansOf(els); if (sp.some(s => !s)) continue;
+    th.chain.forEach((h, j) => {
+      if (h.type !== 'c') return;
+      const e = els[j + 1], tin = sp[j].p2, tout = sp[j + 1].p1;
+      const a0 = Math.atan2(tin.y - e.y, tin.x - e.x), a1 = Math.atan2(tout.y - e.y, tout.x - e.x);
+      out.push({ c: h.c, x: e.x, y: e.y, R: e.r, a0, s: e.s, th: mod2(e.s > 0 ? a1 - a0 : a0 - a1) });
+    });
+  }
+  return out;
+}
+function distToArc(p, A) {
+  const ang = Math.atan2(p.y - A.y, p.x - A.x), rel = mod2(A.s > 0 ? ang - A.a0 : A.a0 - ang);
+  if (rel <= A.th) return Math.abs(Math.hypot(p.x - A.x, p.y - A.y) - A.R);
+  const e1 = { x: A.x + A.R * Math.cos(A.a0), y: A.y + A.R * Math.sin(A.a0) }, a2 = A.a0 + A.s * A.th;
+  const e2 = { x: A.x + A.R * Math.cos(a2), y: A.y + A.R * Math.sin(a2) };
+  return Math.min(Math.hypot(p.x - e1.x, p.y - e1.y), Math.hypot(p.x - e2.x, p.y - e2.y));
+}
+// conflicts of o: list of {q, hard} — hard = bare overlap (exact projection), soft = a wrap arc too close (nudge)
+function conflicts(o) {
+  const out = [], d = P().td;
+  for (const q of [...M.circles, ...ends()]) {
+    if (q === o || (!o.r && !q.r)) continue;
+    if (Math.hypot(o.x - q.x, o.y - q.y) < minGap(o, q) - 1e-9) out.push({ q, hard: true });
+  }
+  if (o.r && !out.length) for (const A of wrapArcs()) {
+    if (A.c !== o) { if (distToArc(o, A) < o.r + d - 1e-9) out.push({ q: A.c, hard: false }); }
+    else for (const q of M.circles) if (q !== o && distToArc(q, A) < q.r + d - 1e-9) out.push({ q, hard: false });
+  }
+  return out;
+}
+function pushOut(o) {                       // push o out of what it violates; false = no free place here
+  for (let it = 0; it < 40; it++) {
+    const cs = conflicts(o); if (!cs.length) return true;
+    for (const { q, hard } of cs) {
+      let dx = o.x - q.x, dy = o.y - q.y, D = Math.hypot(dx, dy); if (D < 1e-9) { dx = 1; dy = 0; D = 1; }
+      const k = hard ? minGap(o, q) / D : (D + P().td / 2) / D; o.x = q.x + dx * k; o.y = q.y + dy * k;
+    }
+  }
+  return !conflicts(o).length;
+}
+
+// element = {x, y, r, s}; s = +1 counter-clockwise wrap (centre on the LEFT of travel), -1 clockwise; point: r = 0
+const pt = o => ({ x: o.x, y: o.y, r: 0, s: 1 });
+// th.chain = hooks of thread th, in its order:
+//   {type:'c', c, s, born, layer} — wraps circle c with side s
+//   {type:'k', k, role}           — passes knot k; role −1 = pass A (k.ta), +1 = pass B (k.tb); A and B are d apart
+//                                   along the unit normal (k.nx, k.ny) from A to B. k.ta may equal k.tb (thread on itself).
+const TAU_ = 2 * Math.PI, mod2 = a => ((a % TAU_) + TAU_) % TAU_;
+const arcsOverlap = (a, b) => a.il > 0.02 && b.il > 0.02 && (mod2(b.ia - a.ia) < a.il - 0.02 || mod2(a.ia - b.ia) < b.il - 0.02);
+const covers = (h, ang) => h.il > 0.02 && mod2(ang - h.ia) < h.il;
+function assignLayers() {                   // refreshes the angular intervals h.ia / h.il of all wraps
+  for (const th of M.threads) {
+    const els = elems(th), sp = spansOf(els); if (sp.some(s => !s)) continue;
+    th.chain.forEach((h, j) => {
+      if (h.type !== 'c') return;
+      const e = els[j + 1], tin = sp[j].p2, tout = sp[j + 1].p1;
+      const a0 = Math.atan2(tin.y - e.y, tin.x - e.x), a1 = Math.atan2(tout.y - e.y, tout.x - e.x);
+      h.il = mod2(e.s > 0 ? a1 - a0 : a0 - a1); h.ia = e.s > 0 ? a0 : a1;
+    });
+  }
+}
+// a wrap lands on top of the wraps (of any thread) already lying at that place; fixed while it lives there
+function layerAt(c, q) {
+  const ang = Math.atan2(q.y - c.y, q.x - c.x);
+  let L = 0; for (const h of allHooks()) if (h.c === c && covers(h, ang)) L = Math.max(L, (h.layer || 0) + 1);
+  return L;
+}
+const outerAt = (c, q) => c.r + layerAt(c, q) * P().td;
+function removeHook(th, i) {
+  const h = th.chain[i]; th.chain.splice(i, 1);
+  if (h.type === 'c') for (const q of allHooks()) if (q.c === h.c && (q.layer || 0) > (h.layer || 0) && arcsOverlap(q, h)) q.layer--;
+}
+function removeKnot(k) { for (const th of M.threads) th.chain = th.chain.filter(h => h.k !== k); M.knots = M.knots.filter(q => q !== k); }
+function elem(h) {
+  if (h.type === 'c') return { x: h.c.x, y: h.c.y, r: h.c.r + (h.layer || 0) * P().td, s: h.s };
+  const hd = P().td / 2; return { x: h.k.x + h.role * h.k.nx * hd, y: h.k.y + h.role * h.k.ny * hd, r: 0, s: 1 };
+}
+const elems = th => [pt(th.S), ...th.chain.map(elem), pt(th.E)];
+
+// common tangent leaving a (wrapping a in direction a.s) and arriving at b (wrapping b in direction b.s)
+function tangent(a, b) {
+  const ra = a.s * a.r, rb = b.s * b.r, dx = b.x - a.x, dy = b.y - a.y, D = Math.hypot(dx, dy);
+  if (D < 1e-9) return { p1: { x: a.x + a.r, y: a.y }, p2: { x: b.x + b.r, y: b.y } };
+  const c = Math.max(-1, Math.min(1, (ra - rb) / D));
+  const sn = -Math.sqrt(1 - c * c), ux = dx / D, uy = dy / D, lx = -uy, ly = ux;
+  const nx = c * ux + sn * lx, ny = c * uy + sn * ly;
+  return { p1: { x: a.x + ra * nx, y: a.y + ra * ny }, p2: { x: b.x + rb * nx, y: b.y + rb * ny } };
+}
+// > 0 = the thread without k misses circle element k on k's own side (against the whole line: it is hooked on k)
+function clearance(k, a, b) {
+  const t = tangent(a, b), tx = t.p2.x - t.p1.x, ty = t.p2.y - t.p1.y, L = Math.hypot(tx, ty) || 1e-9;
+  return k.s * ((tx / L) * (k.y - t.p1.y) - (ty / L) * (k.x - t.p1.x)) - k.r;
+}
+function segDist(c, p1, p2) {
+  const tx = p2.x - p1.x, ty = p2.y - p1.y, L2 = tx * tx + ty * ty || 1e-18;
+  const f = Math.max(0, Math.min(1, ((c.x - p1.x) * tx + (c.y - p1.y) * ty) / L2));
+  const sd = tx * (c.y - p1.y) - ty * (c.x - p1.x);
+  return { dist: Math.hypot(c.x - p1.x - tx * f, c.y - p1.y - ty * f), side: sd > 0 ? 1 : sd < 0 ? -1 : 0, q: { x: p1.x + tx * f, y: p1.y + ty * f } };
+}
+function segSeg(a1, a2, b1, b2) {
+  const cr = (o, p, q) => (p.x - o.x) * (q.y - o.y) - (p.y - o.y) * (q.x - o.x);
+  const d1 = cr(a1, a2, b1), d2 = cr(a1, a2, b2), d3 = cr(b1, b2, a1), d4 = cr(b1, b2, a2);
+  if (d1 * d2 < 0 && d3 * d4 < 0) { const t = d3 / (d3 - d4), x = a1.x + (a2.x - a1.x) * t, y = a1.y + (a2.y - a1.y) * t; return { dist: 0, qa: { x, y }, qb: { x, y } }; }
+  let best = null; const tryIt = (dist, qa, qb) => { if (!best || dist < best.dist) best = { dist, qa, qb }; };
+  let r = segDist(b1, a1, a2); tryIt(r.dist, r.q, b1); r = segDist(b2, a1, a2); tryIt(r.dist, r.q, b2);
+  r = segDist(a1, b1, b2); tryIt(r.dist, a1, r.q); r = segDist(a2, b1, b2); tryIt(r.dist, a2, r.q);
+  return best;
+}
+function spansOf(els) { const sp = []; for (let j = 0; j < els.length - 1; j++) sp.push(tangent(els[j], els[j + 1])); return sp; }
+// pull of the thread on its pass at chain index i: unit vectors to the two neighbouring contact points (× tension later)
+function pullAt(sp, i, e) {
+  const a = sp[i].p1, b = sp[i + 1].p2, ax = a.x - e.x, ay = a.y - e.y, bx = b.x - e.x, by = b.y - e.y;
+  const la = Math.hypot(ax, ay) || 1e-9, lb = Math.hypot(bx, by) || 1e-9;
+  return { x: ax / la + bx / lb, y: ay / la + by / lb, pa: a, pb: b };
+}
+const passIdx = (k, role) => (role < 0 ? k.ta : k.tb).chain.findIndex(h => h.k === k && h.role === role);
+
+// knot equilibrium, the 4-point method with tensions as weights:
+//   T_A·(e1 + e2) + T_B·(e3 + e4) = 0  →  centre = weighted Fermat–Weber point (Weiszfeld), normal along the pull of A
+function equilibrate(iters) {
+  for (let it = 0; it < iters; it++) {
+    if (!M.knots.length) return;
+    const cache = new Map(M.threads.map(th => { const els = elems(th); return [th, { els, sp: spansOf(els) }]; }));
+    for (const k of M.knots) {
+      const iA = passIdx(k, -1), iB = passIdx(k, 1); if (iA < 0 || iB < 0) continue;
+      const A = cache.get(k.ta), B = cache.get(k.tb), wA = T(k.ta), wB = T(k.tb);
+      const fA = pullAt(A.sp, iA, A.els[iA + 1]), fB = pullAt(B.sp, iB, B.els[iB + 1]);
+      let sx = 0, sy = 0, sw = 0;
+      for (const [q, w0] of [[fA.pa, wA], [fA.pb, wA], [fB.pa, wB], [fB.pb, wB]]) {
+        const w = w0 / (Math.hypot(q.x - k.x, q.y - k.y) || 1e-9); sx += q.x * w; sy += q.y * w; sw += w; }
+      k.x += (sx / sw - k.x) * 0.5; k.y += (sy / sw - k.y) * 0.5;
+      const nx = wA * fA.x - wB * fB.x, ny = wA * fA.y - wB * fB.y, nl = Math.hypot(nx, ny);
+      if (nl > 1e-9) { k.nx = nx / nl; k.ny = ny / nl; }
+    }
+  }
+}
+
+// History, like real threads (rules of step 1, now for every thread and between threads):
+//  1) a thread crosses a circle → it falls onto it;  2) two spans (of one thread or of two threads) come closer than d
+//  → a knot;  3) a hooked circle passed on its own side → slips off;  4) a knot whose passes no longer press → opens.
+function settle() {
+  for (let pass = 0; pass < 4; pass++) {
+    settleOnce(); equilibrate(30); assignLayers();
+    if (!M.threads.some(th => spansOf(elems(th)).some(s => !s))) break;
+  }
+  for (const c of M.circles) { const h = allHooks().find(q => q.c === c); if (h) c.s = h.s; }
+}
+function settleOnce() {
+  const d = P().td;
+  for (let guard = 0; guard < 80; guard++) {
+    assignLayers(); equilibrate(8);
+    let changed = false;
+    for (const th of M.threads) {
+      const ch = th.chain;
+      const dup = ch.findIndex((h, i) => i > 0 && h.type === 'c' && ch[i - 1].c === h.c && ch[i - 1].s === h.s);
+      if (dup > 0) { removeHook(th, dup); changed = true; break; }
+      const rev = ch.findIndex((h, i) => i > 0 && h.type === 'c' && ch[i - 1].c === h.c);
+      if (rev > 0) { removeHook(th, rev); removeHook(th, rev - 1); changed = true; break; }
+    }
+    if (changed) continue;
+    const S = new Map(M.threads.map(th => { const els = elems(th); return [th, { els, sp: spansOf(els) }]; }));
+    const full = th => th.chain.length > 4 * M.circles.length + 8;
+    // 1) circles
+    let ins = null;
+    for (const th of M.threads) { const sp = S.get(th).sp;
+      for (const c of M.circles) for (let j = 0; j < sp.length; j++) {
+        const ha = th.chain[j - 1], hb = th.chain[j]; if ((ha && ha.c === c) || (hb && hb.c === c)) continue;
+        const r = segDist(c, sp[j].p1, sp[j].p2), depth = r.dist - outerAt(c, r.q);
+        if (depth < -1e-9 && (!ins || depth < ins.depth)) ins = { th, c, j, depth, side: r.side, q: r.q };
+      } }
+    if (ins && !full(ins.th)) { ins.th.chain.splice(ins.j, 0, { type: 'c', c: ins.c, s: ins.side || 1, born: BORN++, layer: layerAt(ins.c, ins.q) }); continue; }
+    // 2) thread on thread (same thread: non-neighbouring spans; two threads: any spans)
+    let kn = null;
+    const knotsAt = (th, j) => [th.chain[j - 1], th.chain[j]].filter(h => h && h.type === 'k').map(h => h.k);
+    const circAt = (th, j) => [th.chain[j - 1], th.chain[j]].filter(h => h && h.type === 'c').map(h => h.c);
+    for (let a = 0; a < M.threads.length; a++) for (let b = a; b < M.threads.length; b++) {
+      const ta = M.threads[a], tb = M.threads[b], spa = S.get(ta).sp, spb = S.get(tb).sp;
+      for (let i = 0; i < spa.length; i++) for (let j = (a === b ? i + 2 : 0); j < spb.length; j++) {
+        if (knotsAt(ta, i).some(k => knotsAt(tb, j).includes(k))) continue;          // already resting there
+        const r = segSeg(spa[i].p1, spa[i].p2, spb[j].p1, spb[j].p2);
+        if (r.dist >= 0.9 * d) continue;
+        const ci = circAt(ta, i), shared = circAt(tb, j).filter(c => ci.includes(c));
+        if (shared.some(c => Math.hypot(r.qa.x - c.x, r.qa.y - c.y) < bodyR(c) + 1.5 * d)) continue;   // side by side on a circle
+        const mx = (r.qa.x + r.qb.x) / 2, my = (r.qa.y + r.qb.y) / 2;
+        if (M.circles.some(c => Math.hypot(mx - c.x, my - c.y) < c.r + 2 * d)) continue;               // rests on the circle
+        const ux = spa[i].p2.x - spa[i].p1.x, uy = spa[i].p2.y - spa[i].p1.y, vx = spb[j].p2.x - spb[j].p1.x, vy = spb[j].p2.y - spb[j].p1.y;
+        if (r.dist > 0 && Math.abs(ux * vx + uy * vy) / ((Math.hypot(ux, uy) * Math.hypot(vx, vy)) || 1e-9) > 0.985) continue;  // side by side
+        if (!kn || r.dist < kn.dist) kn = { ta, tb, i, j, ...r };
+      }
+    }
+    if (kn && !full(kn.ta) && !full(kn.tb)) {
+      let nx = kn.qb.x - kn.qa.x, ny = kn.qb.y - kn.qa.y, nl = Math.hypot(nx, ny);
+      if (nl < 1e-9) { const sp = S.get(kn.ta).sp[kn.i]; nx = -(sp.p2.y - sp.p1.y); ny = sp.p2.x - sp.p1.x; nl = Math.hypot(nx, ny) || 1; }
+      const k = { x: (kn.qa.x + kn.qb.x) / 2, y: (kn.qa.y + kn.qb.y) / 2, nx: nx / nl, ny: ny / nl, ta: kn.ta, tb: kn.tb };
+      M.knots.push(k);
+      if (kn.ta === kn.tb) { kn.ta.chain.splice(kn.j, 0, { type: 'k', k, role: 1 }); kn.ta.chain.splice(kn.i, 0, { type: 'k', k, role: -1 }); }
+      else { kn.tb.chain.splice(kn.j, 0, { type: 'k', k, role: 1 }); kn.ta.chain.splice(kn.i, 0, { type: 'k', k, role: -1 }); }
+      continue;
+    }
+    // 3) slip off circles
+    let best = null;
+    for (const th of M.threads) { const els = S.get(th).els;
+      for (let k = 0; k < th.chain.length; k++) if (th.chain[k].type === 'c') {
+        const pa = th.chain[k - 1], pb = th.chain[k + 1];
+        if (pa && pb && pa.type === 'c' && pb.type === 'c' && pa.c === pb.c) continue;   // a loop c3 → c2 → c3 stays
+        const cl = clearance(els[k + 1], els[k], els[k + 2]); if (cl > 0 && (!best || cl > best.cl)) best = { th, k, cl };
+      } }
+    if (best) { removeHook(best.th, best.k); continue; }
+    // 4) open knots
+    let open = null;
+    for (const k of M.knots) {
+      const iA = passIdx(k, -1), iB = passIdx(k, 1); if (iA < 0 || iB < 0) { open = k; break; }
+      const A = S.get(k.ta), B = S.get(k.tb), fA = pullAt(A.sp, iA, A.els[iA + 1]), fB = pullAt(B.sp, iB, B.els[iB + 1]);
+      if (fA.x * k.nx + fA.y * k.ny <= 1e-6 || fB.x * k.nx + fB.y * k.ny >= -1e-6) { open = k; break; }
+      const pa = A.els[iA + 1], pb = B.els[iB + 1];
+      if (M.circles.some(c => Math.hypot(pa.x - c.x, pa.y - c.y) < c.r + d / 2 || Math.hypot(pb.x - c.x, pb.y - c.y) < c.r + d / 2)) { open = k; break; }
+    }
+    if (open) { removeKnot(open); continue; }
+    break;
+  }
+}
+
+// march along one thread from its start: span → arc (floating N) → span … → end; length = consumption of that thread
+function march(th) {
+  const p = P(), els = elems(th), spans = spansOf(els);
+  const pts = [{ x: th.S.x, y: th.S.y }], arcs = [];
+  let exactLen = 0;
+  for (let j = 0; j < spans.length; j++) {
+    exactLen += Math.hypot(spans[j].p2.x - spans[j].p1.x, spans[j].p2.y - spans[j].p1.y);
+    if (j === spans.length - 1) break;
+    const c = els[j + 1], tin = spans[j].p2, tout = spans[j + 1].p1;
+    if (!c.r) { pts.push({ x: c.x, y: c.y }); continue; }           // knot pass: a single node
+    const a0 = Math.atan2(tin.y - c.y, tin.x - c.x), a1 = Math.atan2(tout.y - c.y, tout.x - c.x);
+    const thA = mod2(c.s > 0 ? a1 - a0 : a0 - a1), dphi = p.eps < c.r ? 2 * Math.acos(1 - p.eps / c.r) : Math.PI;
+    const N = thA < 1e-9 ? 0 : Math.min(p.nmax, Math.max(p.nmin, Math.ceil(thA / dphi)));
+    for (let i = 0; i <= N; i++) { const a = a0 + c.s * thA * i / Math.max(N, 1); pts.push({ x: c.x + c.r * Math.cos(a), y: c.y + c.r * Math.sin(a) }); }
+    arcs.push({ idx: M.circles.indexOf(th.chain[j].c), th: thA, N, r: c.r });
+    exactLen += c.r * thA;
+  }
+  pts.push({ x: th.E.x, y: th.E.y });
+  const P2 = [pts[0]]; for (const q of pts.slice(1)) { const l = P2[P2.length - 1]; if (Math.hypot(q.x - l.x, q.y - l.y) > 1e-9) P2.push(q); }
+  const chainText = th.chain.map(h => h.type === 'c' ? String(M.circles.indexOf(h.c) + 1) : 'K' + (M.knots.indexOf(h.k) + 1)).join(' → ');
+  return { pts: P2, arcs, exactLen, chainText };
+}
+
+// diagnostics for the replay tool: worst thread–thread distance, worst thread–circle clearance, bare overlaps
+function diagnose() {
+  const d = P().td; let self = 1e9, circ = 1e9;
+  const S = M.threads.map(th => ({ th, sp: spansOf(elems(th)) }));
+  const knotsAt = (th, j) => [th.chain[j - 1], th.chain[j]].filter(h => h && h.type === 'k').map(h => h.k);
+  const circAt = (th, j) => [th.chain[j - 1], th.chain[j]].filter(h => h && h.type === 'c').map(h => h.c);
+  for (let a = 0; a < S.length; a++) for (let b = a; b < S.length; b++) for (let i = 0; i < S[a].sp.length; i++) for (let j = (a === b ? i + 2 : 0); j < S[b].sp.length; j++) {
+    const ta = S[a].th, tb = S[b].th; if (knotsAt(ta, i).some(k => knotsAt(tb, j).includes(k))) continue;
+    const r = segSeg(S[a].sp[i].p1, S[a].sp[i].p2, S[b].sp[j].p1, S[b].sp[j].p2);
+    const ci = circAt(ta, i); if (circAt(tb, j).filter(c => ci.includes(c)).some(c => Math.hypot(r.qa.x - c.x, r.qa.y - c.y) < bodyR(c) + 1.5 * d)) continue;
+    self = Math.min(self, r.dist);
+  }
+  for (const { th, sp } of S) sp.forEach((s, j) => M.circles.forEach(c => { const ha = th.chain[j - 1], hb = th.chain[j];
+    if ((ha && ha.c === c) || (hb && hb.c === c)) return; circ = Math.min(circ, segDist(c, s.p1, s.p2).dist - c.r); }));
+  const overlap = M.circles.filter(c => conflicts(c).some(q => q.hard)).length;
+  return { self, circ, overlap, chain: M.threads.map(th => th.chain.length).join('/'), knots: M.knots.length,
+    L: M.threads.map(th => march(th).exactLen.toFixed(1)).join('/'), hooks: M.circles.map(c => allHooks().filter(h => h.c === c).length).join('/'),
+    bad: self < d * 0.5 || circ < -1e-6 || overlap > 0 };
+}
+
+// ---- actions: every action goes through act(ev) ----
+const r4 = v => Math.round(v * 1e4) / 1e4;
+const objOf = who => { const m = /^([SE])([AB])$/.exec(who); if (m) { const th = M.threads[m[2] === 'A' ? 0 : 1]; return m[1] === 'S' ? th.S : th.E; } return M.circles[who]; };
+const PARAM_IDS = ['ta', 'tb', 'td', 'eps', 'nmin', 'nmax', 'showNodes'];
+function getParams() { const o = {}; for (const id of PARAM_IDS) { const el = $(id); o[id] = el.type === 'checkbox' ? el.checked : el.value; } return o; }
+function setParam(id, v) { const el = $(id); if (el.type === 'checkbox') el.checked = v; else el.value = v; }
+function newLog() { return { app: 'thread_march_2d_step2', version: APP_VERSION, created: new Date().toISOString(), params: getParams(), events: [] }; }
+let LOG = null;
+function snapshot() {                       // for rolling a sub-step back
+  return { th: M.threads.map(th => th.chain.slice()), knots: M.knots.slice(), kpos: M.knots.map(k => [k, k.x, k.y, k.nx, k.ny]),
+    lay: allHooks().map(h => [h, h.layer]) };
+}
+function restore(s) {
+  M.threads.forEach((th, i) => th.chain = s.th[i]); M.knots = s.knots;
+  for (const [k, x, y, a, b] of s.kpos) { k.x = x; k.y = y; k.nx = a; k.ny = b; }
+  for (const [h, l] of s.lay) h.layer = l;
+}
+function dragTo(o, nx, ny) {                // small sub-steps: a fast drag must not jump through a thread
+  const x0 = o.x, y0 = o.y, steps = Math.max(1, Math.ceil(Math.hypot(nx - x0, ny - y0) / 0.1));
+  for (let i = 1; i <= steps; i++) {
+    const px = o.x, py = o.y, snap = snapshot();
+    const back = () => { o.x = px; o.y = py; restore(snap); settle(); };
+    o.x = x0 + (nx - x0) * i / steps; o.y = y0 + (ny - y0) * i / steps;
+    if (!pushOut(o)) { back(); return; }
+    settle();
+    if (conflicts(o).length && !(pushOut(o) && (settle(), !conflicts(o).length))) { back(); return; }
+  }
+}
+function act(ev, record = true) {
+  switch (ev.t) {
+    case 'drag': dragTo(objOf(ev.who), ev.x, ev.y); break;
+    case 'flip': { const c = M.circles[ev.i]; for (const h of allHooks()) if (h.c === c) h.s = -h.s; c.s = -c.s; settle(); break; }
+    case 'wheel': { const c = M.circles[ev.i], r0 = c.r; c.r = Math.min(30, Math.max(0.2, c.r * (ev.up ? 1.08 : 1 / 1.08)));
+      if (conflicts(c).length) c.r = r0; settle(); break; }
+    case 'del': { const c = M.circles[ev.i]; M.circles.splice(ev.i, 1); for (const th of M.threads) th.chain = th.chain.filter(q => q.c !== c); settle(); break; }
+    case 'add': { const c = { x: 28, y: 14, r: 3, s: 1 };
+      for (let k = 0; k < 400; k++) { const a = k * 0.7, rr = k * 0.4; c.x = 28 + rr * Math.cos(a); c.y = 14 + rr * Math.sin(a); if (!conflicts(c).length) break; }
+      M.circles.push(c); settle(); break; }
+    case 'param': setParam(ev.id, ev.v); settle(); break;
+    case 'reset': M = INIT(); settle(); break;
+    case 'zero': break;
+  }
+  if (record && LOG) LOG.events.push(ev);
+}
+
+// ---- view ----
+const cv = $('cv'), g = cv.getContext('2d');
+let W, H, scale = 8, ox, oy, hover = -1, Lref = null;
+function resize() { const d = devicePixelRatio || 1; W = cv.clientWidth; H = cv.clientHeight; cv.width = W * d; cv.height = H * d; g.setTransform(d, 0, 0, d, 0, 0); ox = W / 2; oy = H / 2; scale = Math.min(W / 100, H / 60); draw(); }
+const sx = x => ox + x * scale, sy = y => oy - y * scale, wx = X => (X - ox) / scale, wy = Y => (oy - Y) / scale;
+
+function draw() {
+  if (!W) return;
+  settle();
+  const R = M.threads.map(th => march(th));
+  if (!Lref) Lref = R.map(r => r.exactLen);
+  g.clearRect(0, 0, W, H);
+  g.strokeStyle = '#e6e4dc'; g.lineWidth = 1; g.beginPath();
+  for (let x = Math.ceil(wx(0) / 5) * 5; x < wx(W); x += 5) { g.moveTo(sx(x), 0); g.lineTo(sx(x), H); }
+  for (let y = Math.ceil(wy(H) / 5) * 5; y < wy(0); y += 5) { g.moveTo(0, sy(y)); g.lineTo(W, sy(y)); }
+  g.stroke();
+  const hooks = M.circles.map(c => allHooks().filter(h => h.c === c).length);
+  M.circles.forEach((c, i) => {
+    const active = hooks[i] > 0, bad = conflicts(c).length > 0;
+    g.beginPath(); g.arc(sx(c.x), sy(c.y), c.r * scale, 0, 2 * Math.PI);
+    g.fillStyle = active ? '#cfcac0' : 'rgba(207,202,192,0.35)'; g.fill();
+    g.setLineDash(active ? [] : [4, 4]); g.strokeStyle = bad ? '#d32f2f' : i === hover ? '#333' : '#9a948a'; g.lineWidth = bad || i === hover ? 2 : 1; g.stroke(); g.setLineDash([]);
+    g.fillStyle = '#333'; g.font = 'bold 12px system-ui'; g.textAlign = 'center'; g.textBaseline = 'middle';
+    g.fillText((i + 1) + (hooks[i] > 1 ? ' ×' + hooks[i] : ''), sx(c.x), sy(c.y));
+  });
+  M.threads.forEach((th, n) => {
+    const r = R[n];
+    g.beginPath(); g.moveTo(sx(r.pts[0].x), sy(r.pts[0].y)); for (const q of r.pts.slice(1)) g.lineTo(sx(q.x), sy(q.y));
+    g.strokeStyle = th.color; g.lineWidth = 1.5 + 1.2 * T(th); g.lineCap = g.lineJoin = 'round'; g.stroke();
+    if ($('showNodes').checked) { g.fillStyle = '#222'; for (const q of r.pts) { g.beginPath(); g.arc(sx(q.x), sy(q.y), 2, 0, 2 * Math.PI); g.fill(); } }
+  });
+  M.knots.forEach((k, n) => {
+    g.beginPath(); g.arc(sx(k.x), sy(k.y), 7, 0, 2 * Math.PI); g.strokeStyle = '#ef6c00'; g.lineWidth = 2; g.stroke();
+    g.fillStyle = '#ef6c00'; g.font = 'bold 11px system-ui'; g.textAlign = 'left'; g.textBaseline = 'middle';
+    g.fillText('K' + (n + 1) + ' (' + k.x.toFixed(2) + ', ' + k.y.toFixed(2) + ')', sx(k.x) + 10, sy(k.y));
+  });
+  M.threads.forEach((th, n) => {
+    for (const [q, nm] of [[th.S, 'S'], [th.E, 'E']]) {
+      g.beginPath(); g.arc(sx(q.x), sy(q.y), 6, 0, 2 * Math.PI); g.fillStyle = th.color; g.fill();
+      g.fillStyle = '#222'; g.font = 'bold 12px system-ui'; g.textAlign = 'center'; g.textBaseline = 'bottom'; g.fillText(nm + th.name, sx(q.x), sy(q.y) - 8);
+    }
+    const dL = R[n].exactLen - Lref[n];
+    g.font = 'bold 12px system-ui'; g.textBaseline = 'top'; g.fillStyle = dL > 1e-6 ? '#c62828' : dL < -1e-6 ? '#2e7d32' : '#444';
+    g.fillText((dL >= 0 ? '+' : '') + dL.toFixed(3) + ' mm', sx(th.E.x), sy(th.E.y) + 10);
+  });
+  $('info').textContent = M.threads.map((th, n) =>
+    `thread ${th.name}: T = ${T(th).toFixed(2)}\n  chain S → ${R[n].chainText} → E\n  length ${R[n].exactLen.toFixed(3)} mm, ΔL ${(R[n].exactLen - Lref[n] >= 0 ? '+' : '') + (R[n].exactLen - Lref[n]).toFixed(3)}`).join('\n') +
+    '\nknots: ' + (M.knots.length ? M.knots.map((k, n) => `K${n + 1} (${k.x.toFixed(3)}, ${k.y.toFixed(3)}) ${k.ta === k.tb ? k.ta.name + ' on itself' : k.ta.name + '–' + k.tb.name}`).join('; ') : 'none');
+}
+
+// ---- interaction ----
+function hit(X, Y) {
+  for (const th of M.threads) { if (Math.hypot(X - sx(th.S.x), Y - sy(th.S.y)) < 10) return 'S' + th.name; if (Math.hypot(X - sx(th.E.x), Y - sy(th.E.y)) < 10) return 'E' + th.name; }
+  for (let i = M.circles.length - 1; i >= 0; i--) { const c = M.circles[i]; if (Math.hypot(X - sx(c.x), Y - sy(c.y)) < c.r * scale + 6) return i; }
+  return null;
+}
+let drag = null, replaying = false;
+cv.addEventListener('pointerdown', e => { if (replaying) return; const h = hit(e.offsetX, e.offsetY); if (h === null) return;
+  const o = objOf(h); drag = { h, o, dx: o.x - wx(e.offsetX), dy: o.y - wy(e.offsetY), X: e.offsetX, Y: e.offsetY, moved: false }; cv.setPointerCapture(e.pointerId); });
+cv.addEventListener('pointermove', e => {
+  if (drag) {
+    if (Math.hypot(e.offsetX - drag.X, e.offsetY - drag.Y) > 3) drag.moved = true;
+    if (drag.moved) { act({ t: 'drag', who: drag.h, x: r4(wx(e.offsetX) + drag.dx), y: r4(wy(e.offsetY) + drag.dy) }); draw(); }
+    return;
+  }
+  const h = hit(e.offsetX, e.offsetY), nh = typeof h === 'number' ? h : -1;
+  cv.style.cursor = h === null ? 'default' : 'grab';
+  if (nh !== hover) { hover = nh; draw(); }
+});
+cv.addEventListener('pointerup', () => { if (drag && !drag.moved && typeof drag.h === 'number') { act({ t: 'flip', i: drag.h }); draw(); } drag = null; });
+cv.addEventListener('wheel', e => { if (hover < 0 || replaying) return; e.preventDefault(); act({ t: 'wheel', i: hover, up: e.deltaY < 0 }); draw(); }, { passive: false });
+addEventListener('keydown', e => { if ((e.key === 'Delete' || e.key === 'Backspace') && hover >= 0 && !replaying) { act({ t: 'del', i: hover }); hover = -1; draw(); } });
+$('add').onclick = () => { if (!replaying) { act({ t: 'add' }); draw(); } };
+$('zero').onclick = () => { act({ t: 'zero' }); Lref = null; draw(); };
+$('reset').onclick = () => { if (!replaying) { act({ t: 'reset' }, false); LOG = newLog(); Lref = null; draw(); } };   // Reset = new log
+function syncLabels() { const p = P(); $('vEps').textContent = p.eps.toPrecision(2); $('vNmin').textContent = p.nmin; $('vNmax').textContent = p.nmax;
+  $('vTd').textContent = p.td.toFixed(2); $('vTa').textContent = (+$('ta').value).toFixed(2); $('vTb').textContent = (+$('tb').value).toFixed(2); }
+for (const id of PARAM_IDS) $(id).addEventListener('input', () => {
+  if (replaying) return; const el = $(id); act({ t: 'param', id, v: el.type === 'checkbox' ? el.checked : el.value }); syncLabels(); draw(); });
+
+// ---- log: save / load / replay ----
+$('save').onclick = () => {
+  const d = new Date(), p = n => String(n).padStart(2, '0');
+  const name = 'march2_log_' + d.getFullYear() + p(d.getMonth() + 1) + p(d.getDate()) + '_' + p(d.getHours()) + p(d.getMinutes()) + p(d.getSeconds()) + '.json';
+  const a = document.createElement('a'); a.href = URL.createObjectURL(new Blob([JSON.stringify(LOG)], { type: 'application/json' }));
+  a.download = name; a.click(); setTimeout(() => URL.revokeObjectURL(a.href), 2000);
+  $('logInfo').textContent = 'saved ' + name + ' (Downloads)';
+};
+$('load').onclick = () => $('file').click();
+$('file').onchange = async () => { const f = $('file').files[0]; if (!f) return;
+  try { LOG = JSON.parse(await f.text()); $('logInfo').textContent = 'loaded ' + f.name; replay(); } catch (err) { $('logInfo').textContent = 'bad file: ' + err.message; }
+  $('file').value = ''; };
+$('replay').onclick = () => replay();
+function replay() {
+  if (replaying || !LOG) return;
+  replaying = true;
+  for (const id of PARAM_IDS) setParam(id, LOG.params[id]);
+  syncLabels(); M = INIT(); Lref = null; settle();
+  const evs = LOG.events; let i = 0;
+  (function frame() {
+    let drags = 0;
+    while (i < evs.length && drags < 3) { const ev = evs[i++]; act(ev, false); if (ev.t === 'zero' || ev.t === 'reset') Lref = null; if (ev.t === 'drag') drags++; }
+    syncLabels(); draw(); $('logInfo').textContent = 'replay ' + i + ' / ' + evs.length;
+    if (i < evs.length) requestAnimationFrame(frame); else { replaying = false; $('logInfo').textContent = 'replay done (' + evs.length + ' events)'; }
+  })();
+}
+addEventListener('resize', resize);
+syncLabels(); LOG = newLog(); $('ver').textContent = 'v' + APP_VERSION; resize();
+</script>
+</body>
+</html>

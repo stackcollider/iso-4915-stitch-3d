@@ -1,0 +1,462 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Thread March 401 v3</title>
+<style>
+  :root { --bg: #f6f5f1; --panel: #ffffff; --ink: #222; --muted: #777; --line: #ddd; }
+  * { box-sizing: border-box; }
+  html, body { margin: 0; height: 100%; background: var(--bg); color: var(--ink); font: 13px/1.4 system-ui, sans-serif; }
+  #wrap { display: flex; height: 100%; }
+  #view { flex: 1; min-width: 0; position: relative; }
+  #view canvas { display: block; }
+  #wait { display: none; position: absolute; left: 50%; top: 40%; transform: translate(-50%, -50%); z-index: 5;
+    background: rgba(255, 243, 224, 0.95); color: #e65100; border: 2px solid #ff9800; border-radius: 10px;
+    padding: 14px 26px; font: 600 18px system-ui, sans-serif; box-shadow: 0 4px 18px rgba(0,0,0,0.15); }
+  body.busy, body.busy * { cursor: wait !important; }
+  #side { width: 320px; padding: 12px 14px; background: var(--panel); border-left: 1px solid var(--line); overflow-y: auto; }
+  h1 { font-size: 15px; margin: 0 0 4px; }
+  h2 { font-size: 13px; margin: 12px 0 0; color: #555; }
+  .hint { color: var(--muted); font-size: 12px; margin-bottom: 8px; }
+  label { display: block; margin-top: 7px; }
+  label span { float: right; font-variant-numeric: tabular-nums; }
+  input[type=range] { width: 100%; }
+  button { margin: 8px 6px 0 0; padding: 4px 10px; }
+  pre { background: #f2f2ee; padding: 8px; font-size: 12px; white-space: pre-wrap; margin-top: 10px; }
+  .tn { color: #1e88e5; font-weight: 600; } .tl { color: #f4511e; font-weight: 600; }
+  #ver, #save, #replay, #load, #logInfo { display: none !important; }
+</style>
+</head>
+<body>
+<div id="wrap">
+  <div id="view"><div id="wait">Computing… please wait</div></div>
+  <div id="side">
+    <h1>Thread march 3D — step 6: chainstitch 401 — version 3 <small id="ver" style="color:#999;font-weight:normal"></small></h1>
+    <div class="hint">
+      Topology of the 401 chainstitch: the <span class="tn">needle</span> thread lies on the face like 301 and
+      hangs a loop under the back (along the seam); the <span class="tl">looper</span> thread runs on the looper side,
+      passes through the needle loop, turns forward and rings the NEXT puncture (the next needle loop goes through
+      the ring), comes back through the needle loop — the zigzag on the back. Loop through loop, nothing inside the
+      plies. The shape of every stitch = minimum of T_N·L_N + T_L·L_L (previous stitch frozen). The chain is secured at
+      the end by a post. Drag = rotate, wheel = zoom, right drag = pan.
+    </div>
+    <h2>Sewing (may change while sewing)</h2>
+    <label>Tension <span class="tn">T_N</span> (needle) <span id="vTn"></span><input id="tn" type="range" min="0.2" max="4" step="0.05" value="1"></label>
+    <label>Tension <span class="tl">T_L</span> (looper) <span id="vTl"></span><input id="tl" type="range" min="0.2" max="4" step="0.05" value="1"></label>
+    <h2>Seam (geometry: restarts the march)</h2>
+    <label>Stitches N <span id="vN"></span><input id="n" type="range" min="2" max="40" step="1" value="10"></label>
+    <label>Stitch length, mm <span id="vS"></span><input id="s" type="range" min="1.5" max="6" step="0.1" value="3"></label>
+    <label>Fabric thickness, mm <span id="vH"></span><input id="h" type="range" min="0.5" max="4" step="0.05" value="1.2"></label>
+    <label>Thickening: thickness, mm <span id="vH2"></span><input id="h2" type="range" min="0.5" max="6" step="0.05" value="2.4"></label>
+    <label>Thickening: from stitch <span id="vA"></span><input id="a" type="range" min="0" max="40" step="1" value="4"></label>
+    <label>Thickening: length, stitches <span id="vW"></span><input id="w" type="range" min="0" max="30" step="1" value="3"></label>
+    <label>Edge of the plies: distance from the puncture <span id="vOff"></span><input id="off" type="range" min="0.05" max="0.5" step="0.05" value="0.3"></label>
+    <label>Corner radius of the edge, mm <span id="vRc"></span><input id="rc" type="range" min="0.05" max="2" step="0.05" value="0.5"></label>
+    <label>Hole width (needle), mm <span id="vHole"></span><input id="hole" type="range" min="0.2" max="1.5" step="0.05" value="0.7"></label>
+    <label>Edge radius of the hole, mm <span id="vRho"></span><input id="rho" type="range" min="0.02" max="0.5" step="0.01" value="0.15"></label>
+    <label>Thread diameter d, mm <span id="vTd"></span><input id="td" type="range" min="0.05" max="0.5" step="0.01" value="0.2"></label>
+    <label><input id="fab" type="checkbox" checked> show fabric</label>
+    <button id="sew">Sew again (slow)</button>
+    <div class="hint">While it sews, move T_N / T_L: formed stitches stay, the next ones follow the new tension.</div>
+    <div class="hint" id="busy" style="color:#e65100;font-weight:600"></div>
+    <pre id="info"></pre>
+  </div>
+</div>
+<script src="https://cdnjs.cloudflare.com/ajax/libs/three.js/r128/three.min.js"></script>
+<script src="https://cdn.jsdelivr.net/npm/three@0.128.0/examples/js/controls/OrbitControls.js"></script>
+<script>
+const APP_VERSION = 'v3.6';
+const $ = id => document.getElementById(id);
+const V = id => +$(id).value;
+const v3 = (x, y, z) => new THREE.Vector3(x, y, z);
+
+// ---- seam geometry (x along the seam = sewing direction, y up = face, z across; looper side z < 0) ----
+function edges() { const s = V('s'), a = V('a'), w = V('w'), off = V('off'); return w > 0 ? [(a - 1 + off) * s, (a - 1 + w - off) * s] : []; }
+function thickAt(x) { const e = edges(); return e.length && x > e[0] && x < e[1] ? V('h2') : V('h'); }
+let G = null;
+function buildSeam() {
+  const N = V('n'), s = V('s'), punct = [];
+  for (let k = 0; k <= N; k++) { const x = k * s, h = thickAt(x); punct.push({ x, top: h / 2, bot: -h / 2, post: k === N }); }   // k = N: the post
+  const corners = [], h = V('h'), h2 = V('h2'), rh = V('hole') / 2, rho = V('rho');
+  edges().forEach((xe, i) => {
+    if (Math.abs(h2 - h) < 1e-6) return;
+    const rising = (i === 0) === (h2 > h), hi = Math.max(h, h2);
+    const room = rising ? Math.min(...punct.filter(p => p.x > xe).map(p => p.x - rh - 2 * rho), Infinity) - xe
+                        : xe - Math.max(...punct.filter(p => p.x < xe).map(p => p.x + rh + 2 * rho), -Infinity);
+    const R = Math.max(0.01, Math.min(V('rc'), Math.abs(h2 - h) / 2 - 1e-3, room));
+    corners.push({ xe, R, hi, rising, x: rising ? xe + R : xe - R });
+  });
+  G = { N, s, punct, corners };
+}
+
+// ---- 2D helpers: tangents point ↔ circle, arcs ----
+const TAU = 2 * Math.PI, mod2 = a => ((a % TAU) + TAU) % TAU;
+function tangent2(a, b) {
+  const ra = a.s * a.r, rb = b.s * b.r, dx = b.x - a.x, dy = b.y - a.y, D = Math.hypot(dx, dy) || 1e-9;
+  const c = Math.max(-1, Math.min(1, (ra - rb) / D)), sn = -Math.sqrt(1 - c * c), ux = dx / D, uy = dy / D;
+  const nx = c * ux - sn * uy, ny = c * uy + sn * ux;
+  return { p1: { x: a.x + ra * nx, y: a.y + ra * ny }, p2: { x: b.x + rb * nx, y: b.y + rb * ny } };
+}
+function arc2(c, p, q, n = 16) {
+  const a0 = Math.atan2(p.y - c.y, p.x - c.x), a1 = Math.atan2(q.y - c.y, q.x - c.x), th = mod2(c.s > 0 ? a1 - a0 : a0 - a1), out = [];
+  for (let i = 0; i <= n; i++) { const a = a0 + c.s * th * i / n; out.push({ x: c.x + c.r * Math.cos(a), y: c.y + c.r * Math.sin(a) }); }
+  return out;
+}
+const P2 = (x, y) => ({ x, y, r: 0, s: 1 });
+const plen = pts => { let l = 0; for (let i = 1; i < pts.length; i++) l += pts[i].distanceTo(pts[i - 1]); return l; };
+
+// ---- one stitch of 401 (k = puncture, q = {a, e, dl}) ----
+//  needle loop N_k: down the hole at x_k − w, under the two looper strands at the pass point C = (x_k + a, yC), up at
+//  x_k + w (plane z = 0, along the seam). yC = back − 1.5·d − e: below the ring of the previous looper loop.
+//  looper L_k: straight from the previous needle loop → OUT through N_k (rear strand, x = C − d/2, a short cross piece
+//  −δ → +δ across the loop plane) → straight forward and up to the RING round puncture k+1 just under the back (radius
+//  rh + d/2, clockwise from above: +z side, round the front, −z side) → straight back → IN through N_k (front strand,
+//  x = C + d/2, +δ → −δ) → straight on to the next needle loop. δ = 1.2·d.
+function stitchGeom(k, q) {
+  const p = G.punct[k], nx = G.punct[k + 1], d = V('td'), d2 = d / 2, rh = V('hole') / 2, w = rh - d2, dl = q.dl || 1.2 * d;
+  const yC = p.bot - 1.5 * d - q.e, cx = p.x + q.a, xr = cx - d2, xf = cx + d2;
+  // needle loop (xy plane): legs from the hole bottom, round the two strands from below
+  const els = [P2(p.x - w, p.bot), { x: xr, y: yC, r: d, s: 1 }, { x: xf, y: yC, r: d, s: 1 }, P2(p.x + w, p.bot)];
+  const t01 = tangent2(els[0], els[1]), t12 = tangent2(els[1], els[2]), t23 = tangent2(els[2], els[3]);
+  const nl = [v3(p.x - w, p.bot, 0), ...arc2(els[1], t01.p2, t12.p1, 10).map(u => v3(u.x, u.y, 0)),
+    ...arc2(els[2], t12.p2, t23.p1, 10).map(u => v3(u.x, u.y, 0)), v3(p.x + w, p.bot, 0)];
+  // looper: ring round the next puncture (top view x–z), heights linear along the slants
+  const yR = nx.bot - d2, ring = { x: nx.x, y: 0, r: rh + d2, s: -1 };
+  const A1 = v3(xr, yC, -dl), A2 = v3(xr, yC, dl), B0 = v3(xf, yC, dl), B1 = v3(xf, yC, -dl);
+  const tIn = tangent2(P2(A2.x, A2.z), ring), tOut = tangent2(ring, P2(B0.x, B0.z));
+  const ringPts = arc2(ring, tIn.p2, tOut.p1, 20).map(u => v3(u.x, yR, u.y));
+  const loop = [A1, A2, ...ringPts, B0, B1];
+  return { nl, loop, A1, B1, top: p.top, xIn: p.x - w, xOut: p.x + w, C: v3(cx, yC, 0) };
+}
+function dense(pts, h) {                    // points along a polyline, spacing ≤ h
+  const out = [pts[0]];
+  for (let i = 1; i < pts.length; i++) { const n = Math.max(1, Math.ceil(pts[i].distanceTo(pts[i - 1]) / h));
+    for (let j = 1; j <= n; j++) out.push(pts[i - 1].clone().lerp(pts[i], j / n)); }
+  return out;
+}
+// ---- spatial grid: neighbours only from the 27 surrounding cells (cell = d) ----
+const gkey = (ix, iy, iz) => (ix * 73856093) ^ (iy * 19349663) ^ (iz * 83492791);
+function makeGrid(pts, cell) {
+  const m = new Map();
+  pts.forEach((p, i) => { const k = gkey(Math.floor(p.x / cell), Math.floor(p.y / cell), Math.floor(p.z / cell));
+    let a = m.get(k); if (!a) m.set(k, a = []); a.push(i); });
+  return { m, cell, pts };
+}
+function forNear(gr, p, fn) {
+  const c = gr.cell, ix = Math.floor(p.x / c), iy = Math.floor(p.y / c), iz = Math.floor(p.z / c);
+  for (let a = -1; a <= 1; a++) for (let b = -1; b <= 1; b++) for (let e = -1; e <= 1; e++) {
+    const arr = gr.m.get(gkey(ix + a, iy + b, iz + e)); if (arr) for (const i of arr) fn(gr.pts[i], i);
+  }
+}
+function overlapG(A, gr, d) {               // Σ (d − distance)² over pairs closer than d, B given as a grid
+  let s = 0; for (const a of A) forNear(gr, a, b => { const dd = a.distanceTo(b); if (dd < d) s += (d - dd) * (d - dd); }); return s;
+}
+function overlap(A, B, d) {                 // Σ (d − distance)² over pairs closer than d
+  let s = 0; for (const a of A) for (const b of B) { const dd = a.distanceTo(b); if (dd < d) s += (d - dd) * (d - dd); } return s;
+}
+// looper keys of one stitch with bend radius d at the cross pieces (the thread cannot bend sharper)
+const BEND = 1;                            // bend radius of the looper at the cross pieces, in thread diameters
+const looperKeys = g => { const r = BEND * V('td');
+  return [{ p: g.A1, r }, { p: g.loop[1], r }, ...g.loop.slice(2, -2).map(u => ({ p: u, r: 0 })), { p: g.loop[g.loop.length - 2], r }, { p: g.B1, r }]; };
+function solveStitch(k, prevL, prevNx, TN, TL, init, prevQ) {
+  const p = G.punct[k], s = G.s, d = V('td');
+  const nextA = v3(G.punct[k + 1].x, p.bot - 1.5 * d, -1.2 * d);                         // looper goes on, for now
+  const clamp = q => { q.a = Math.max(-0.45 * s, Math.min(0.45 * s, q.a)); q.e = Math.max(0, Math.min(3, q.e)); q.dl = Math.max(1.1 * d, Math.min(1.0, q.dl || 1.5 * d)); return q; };
+  // threads never pass through each other: needle loop k (legs + bottom) keeps ≥ d from the frozen ring of the previous
+  // looper loop and from its own looper loop (except right at the two pass points, where they embrace by construction)
+  const prevRing = k > 0 && prevQ ? (prevQ.L ? dense(prevQ.L, d / 2) : dense(stitchGeom(k - 1, prevQ).loop.slice(2, -2), d / 2)) : [];
+  const prevLoopPts = k > 0 && prevQ ? dense(fillet(looperKeys(stitchGeom(k - 1, prevQ))), d / 2) : [];
+  const prevRingG = makeGrid(prevRing, 1.02 * d);
+  const cost = q => { const g = stitchGeom(k, q);
+    const LN = Math.abs(g.xIn - prevNx) + 2 * (g.top - p.bot) + plen(g.nl);                    // face + hole + loop
+    const LL = prevL.distanceTo(g.A1) + plen(g.loop) + g.B1.distanceTo(nextA);
+    const nPts = dense(g.nl, d / 2), xr = g.C.x - d / 2, xf = g.C.x + d / 2, dl = q.dl;
+    // the rounded looper of this stitch; the two cross pieces themselves (where the loops embrace) are not checked
+    const lAll = dense(fillet([{ p: prevL, r: 0 }, ...looperKeys(g), { p: nextA, r: 0 }]), d / 2);
+    const lPts = lAll.filter(u => !(Math.abs(u.z) < dl - 0.5 * d && (Math.abs(u.x - xr) < 0.3 * d || Math.abs(u.x - xf) < 0.3 * d)));
+    const self = 0;
+    return TN * LN + TL * LL + 2000 * (TN + TL) * (overlapG(nPts, prevRingG, 1.02 * d) + overlapG(nPts, makeGrid(lPts, 1.02 * d), 1.02 * d) + self); };
+  const keys = ['a', 'e', 'dl'];
+  const search = q0 => { let q = clamp({ ...q0 }), best = cost(q); const st = { a: 0.4, e: 0.3, dl: 0.2 };
+    for (let r = 0; r < 300; r++) { let moved = false;
+      for (const key of keys) for (const sg of [1, -1]) { const t = clamp({ ...q, [key]: q[key] + sg * st[key] }), c = cost(t); if (c < best - 1e-13) { q = t; best = c; moved = true; } }
+      if (!moved) { let small = true; for (const key of keys) { st[key] /= 2; if (st[key] > 1e-6) small = false; } if (small) break; } }
+    return { q, best }; };
+  const starts = [{ a: 0, e: 0, dl: 1.5 * d }, { a: 0.3 * s, e: 0, dl: 2 * d }, { a: -0.3 * s, e: 0.3, dl: 3 * d }];
+  if (init) starts.push({ ...init });
+  let res = null; for (const s0 of starts) { const r = search(s0); if (!res || r.best < res.best - 1e-12) res = r; }
+  return res.q;
+}
+
+// ---- the looper of each stitch = a chain of FREE contact points (no template) ----
+// Start: the template shape of stitch k (it gives the topology: through the needle loop, round the next puncture,
+// back through the loop). Then every point moves: the chain shortens (tension), and is pushed out of
+//   • the needle loop of this stitch and of the previous one (distance ≥ d between axes),
+//   • the frozen looper of the previous stitch and its own non-neighbouring parts (≥ d),
+//   • the fabric: below the back by ≥ d/2, round the step corners (bottom outline of the fabric),
+//   • the next puncture: the ring must go round it (the next needle legs will come down there).
+// The first point is the frozen end of the previous stitch; the chain is frozen when the stitch is done.
+function bottomOutline() {                 // bottom outline of the fabric, left → right (mirror of the face profile)
+  const pts = [], h = V('h'), x0 = -2 * G.s, x1 = G.N * G.s + 2 * G.s, lowY = Math.min(h, V('h2')) / 2;
+  pts.push([x0, thickAt(x0) / 2]);
+  for (const c of G.corners) {
+    const arc = []; for (let i = 0; i <= 12; i++) { const a = Math.PI / 2 * i / 12;
+      arc.push(c.rising ? [c.x - c.R * Math.cos(a), c.hi / 2 - c.R * (1 - Math.sin(a))] : [c.x + c.R * Math.sin(a), c.hi / 2 - c.R * (1 - Math.cos(a))]); }
+    if (c.rising) pts.push([c.xe, lowY], ...arc); else pts.push(...arc, [c.xe, lowY]);
+  }
+  pts.push([x1, thickAt(x1) / 2]);
+  return pts.map(([x, y]) => ({ x, y: -y }));
+}
+function fabricPush(p, outl, d2) {          // keep p below the back by ≥ d2 (nearest point of the outline, outward = down)
+  // fast path: away from the step corners the back is flat — no outline search needed
+  let nearStep = false; for (const c of G.corners) if (Math.abs(p.x - c.xe) < c.R + 4 * d2) { nearStep = true; break; }
+  if (!nearStep) { const yb = -thickAt(p.x) / 2 - d2; if (p.y > yb) p.y = yb; return; }
+  let best = null;
+  for (let i = 1; i < outl.length; i++) {
+    const a = outl[i - 1], b = outl[i], dx = b.x - a.x, dy = b.y - a.y, L2 = dx * dx + dy * dy; if (L2 < 1e-12) continue;
+    const f = Math.max(0, Math.min(1, ((p.x - a.x) * dx + (p.y - a.y) * dy) / L2)), qx = a.x + dx * f, qy = a.y + dy * f;
+    const dist = Math.hypot(p.x - qx, p.y - qy);
+    if (!best || dist < best.dist) { const L = Math.sqrt(L2); best = { dist, qx, qy, nx: dy / L, ny: -dx / L }; }
+  }
+  if (!best) return;
+  const sd = (p.x - best.qx) * best.nx + (p.y - best.qy) * best.ny;            // > 0 = below the outline
+  if (sd < d2) { const k = d2 - sd; p.x += best.nx * k; p.y += best.ny * k; }
+}
+function resample(pts, h) {                 // uniform spacing h along the chain, ends kept
+  const out = [pts[0].clone()]; let acc = 0, i = 1, prev = pts[0].clone();
+  const total = plen(pts), n = Math.max(2, Math.round(total / h)), step = total / n;
+  let target = step;
+  while (i < pts.length && out.length < n) {
+    const seg = pts[i].distanceTo(prev);
+    if (acc + seg >= target) { const t = (target - acc) / seg; const q = prev.clone().lerp(pts[i], t); out.push(q); acc = target; prev = q; target += step; }
+    else { acc += seg; prev = pts[i].clone(); i++; }
+  }
+  out.push(pts[pts.length - 1].clone());
+  return out;
+}
+function relaxLooper(k, init, obstacles, prevLoop) {
+  const d = V('td'), d2 = d / 2, outl = bottomOutline(), nx = G.punct[k + 1], rr = V('hole') / 2 + d2;
+  const yNear = -Math.max(V('h'), V('h2')) / 2 - d;                 // below this the fabric cannot be reached
+  let P = resample(init, 0.5 * d);
+  const prevPts = prevLoop.slice(0, Math.max(0, prevLoop.length - 6));     // the previous looper, except its last 3·d (the joint)
+  const statG = makeGrid([...obstacles, ...prevPts], d);            // everything that does not move: one grid
+  let phase = 0, quiet = 0, lenRef = plen(P), lenIt = 0;          // 0 = shorten + contacts, 1 = contacts only
+  for (let it = 0; it < 480; it++) {
+    if (phase === 0 && it >= 400) phase = 1;
+    let deep = 0;                                                 // deepest overlap in this step
+    const old = P.map(p => p.clone());
+    // 1) tension: every inner point moves towards the middle of its neighbours (the chain shortens)
+    if (phase === 0) { const Q = P.map(p => p.clone());
+      for (let i = 1; i < P.length - 1; i++) Q[i].lerp(P[i - 1].clone().add(P[i + 1]).multiplyScalar(0.5), 0.3); P = Q; }
+    // 2) contacts: pushed out of everything it must not pass through
+    for (let rep = 0; rep < 4; rep++) {
+      for (let i = 1; i < P.length; i++) {
+        const p = P[i];
+        forNear(statG, p, o => { const dd = p.distanceTo(o); if (dd < d && dd > 1e-9) { if (d - dd > deep) deep = d - dd; p.addScaledVector(p.clone().sub(o), (d - dd) / dd); } });
+        const hx = p.x - nx.x, hz = p.z, hr = Math.hypot(hx, hz);                 // the next puncture: stay round it
+        if (p.y > nx.bot - 4 * d && hr < rr && hr > 1e-9) { p.x = nx.x + hx * rr / hr; p.z = hz * rr / hr; }
+        if (p.y > yNear) fabricPush(p, outl, d2);
+      }
+      const selfG = makeGrid(P, d);                                 // own non-neighbouring parts
+      for (let i = 1; i < P.length; i++) forNear(selfG, P[i], (q, j) => {
+        if (j < i + 6) return; const dd = P[i].distanceTo(q); if (dd < d && dd > 1e-9) { if (d - dd > deep) deep = d - dd; const v = q.clone().sub(P[i]).multiplyScalar((d - dd) / dd / 2); P[i].sub(v); q.add(v); } });
+    }
+    // early stop: the chain no longer moves → straight to the contact-only phase, then finish
+    let move = 0; for (let i = 0; i < P.length; i++) move = Math.max(move, P[i].distanceTo(old[i]));
+
+    if (phase === 0 ? it % 25 === 24 : it % 8 === 7) P = resample(P, 0.5 * d);
+  }
+  return P;
+}
+
+// ---- the march ----
+let knots = [], tens = [];
+function restart() { knots = []; tens = []; }
+const startL = () => v3(-G.s, G.punct[0].bot - 1.5 * V('td'), -1.2 * V('td'));
+function marchOne(arr, TN, TL) {
+  const k = arr.length, prev = arr[k - 1], d = V('td');
+  const prevEnd = prev ? prev.L[prev.L.length - 1] : startL(), prevNx = prev ? stitchGeom(k - 1, prev).xOut : -G.s;
+  const q = solveStitch(k, prevEnd, prevNx, TN, TL, prev, prev);     // the needle loop (template: lean + depth)
+  const g = stitchGeom(k, q);
+  const anchor = v3(G.punct[k + 1].x - d / 2, G.punct[k + 1].bot - 1.5 * d, -1.2 * d);   // provisional start of the next stitch
+  const fresh = fillet([{ p: prevEnd, r: 0 }, ...looperKeys(g), { p: anchor, r: 0 }]);
+  // window of 2 stitches: the tail of the previous looper (last 4·d) is solved again together with this stitch
+  const M = 8, open = prev && prev.L.length > M + 2;
+  const tail = open ? prev.L.slice(-M - 1) : [];                   // tail[0] stays frozen, the rest moves
+  if (open) prev.L = prev.L.slice(0, prev.L.length - M);           // previous stitch now ends at tail[0]
+  const init = open ? [...tail, ...fresh.slice(1)] : fresh;
+  const obstacles = dense(g.nl, d / 3); if (prev) obstacles.push(...dense(stitchGeom(k - 1, prev).nl, d / 3));
+  const before = [...(k > 1 ? arr[k - 2].L : []), ...(prev ? prev.L : [])];   // loopers of the two previous stitches
+  q.L = relaxLooper(k, init, obstacles, before);                     // the looper: free points
+  arr.push(q);
+}
+function stepOnce() { if (knots.length >= G.N) return false; const TN = V('tn'), TL = V('tl'); marchOne(knots, TN, TL); tens.push([TN, TL]); return true; }
+
+// ---- thread paths ----
+function fillet(keys) {
+  const out = [keys[0].p.clone()];
+  for (let i = 1; i < keys.length - 1; i++) {
+    const P0 = out[out.length - 1], P1 = keys[i].p, Pn = keys[i + 1].p, r = keys[i].r;
+    const u = P0.clone().sub(P1), v = Pn.clone().sub(P1), lu = u.length(), lv = v.length();
+    if (!r || lu < 1e-9 || lv < 1e-9) { out.push(P1.clone()); continue; }
+    u.divideScalar(lu); v.divideScalar(lv);
+    const th = Math.acos(Math.max(-1, Math.min(1, u.dot(v))));
+    if (th > Math.PI - 1e-3) { out.push(P1.clone()); continue; }
+    const t = Math.min(r / Math.tan(th / 2), 0.45 * lu, 0.45 * lv), A = P1.clone().addScaledVector(u, t), B = P1.clone().addScaledVector(v, t);
+    for (let j = 0; j <= 16; j++) { const q = j / 16; out.push(A.clone().multiplyScalar((1 - q) * (1 - q)).addScaledVector(P1, 2 * q * (1 - q)).addScaledVector(B, q * q)); }
+  }
+  out.push(keys[keys.length - 1].p.clone());
+  return out;
+}
+// needle thread: face (over the step corners) → down the hole → loop → up → face …; cut = index of the last exit
+function needlePath(qs) {
+  const d2 = V('td') / 2, rho = V('rho') + d2, s = G.s, m = qs.length;
+  const keys = [{ p: v3(-s, thickAt(-s) / 2 + d2, 0), r: 0 }];
+  let last = keys[0].p, cutKey = 0;
+  const corners = (from, to) => {
+    const cs = G.corners.filter(c => c.x > from.x && c.x < to.x).map(c => ({ x: c.x, y: c.hi / 2 - c.R, r: c.R + d2, s: -1 }));
+    if (!cs.length) return [];
+    const els = [P2(from.x, from.y), ...cs, P2(to.x, to.y)], out = []; let arrive = null;
+    for (let j = 0; j < els.length - 1; j++) { const tg = tangent2(els[j], els[j + 1]);
+      if (j > 0) for (const u of arc2(els[j], arrive, tg.p1, 12)) out.push({ p: v3(u.x, u.y, 0), r: 0 }); arrive = tg.p2; }
+    return out;
+  };
+  for (let k = 0; k < m; k++) {
+    const g = stitchGeom(k, qs[k]), tIn = v3(g.xIn, g.top + d2, 0), tOut = v3(g.xOut, g.top + d2, 0);
+    keys.push(...corners(last, tIn), { p: tIn, r: rho }, ...g.nl.map(u => ({ p: u, r: 0 })), { p: tOut, r: rho });
+    last = tOut; cutKey = keys.length - 1;
+  }
+  const end = v3(G.N * s + s * 0.6, thickAt(G.N * s) / 2 + d2, 0);
+  if (m === G.N) keys.push(...corners(last, end));
+  keys.push({ p: end, r: 0 });
+  const pts = fillet(keys);
+  return { pts, len: plen(pts), cutP: m ? keys[cutKey].p : null };
+}
+// looper thread: the frozen free chains of all stitches; unsewn part straight to the feed
+function looperPath(qs) {
+  const d = V('td'), m = qs.length, pts = [startL()];
+  for (const q of qs) pts.push(...q.L.slice(1));
+  const cutP = m ? pts[pts.length - 1].clone() : null;
+  if (m < G.N) pts.push(v3(G.N * G.s + G.s * 0.6, G.punct[G.N].bot - 1.5 * d, -1.2 * d));
+  return { pts, len: plen(pts), cutP };
+}
+
+// ---- three.js scene ----
+const view = $('view');
+const renderer = new THREE.WebGLRenderer({ antialias: true }); renderer.setPixelRatio(devicePixelRatio || 1); renderer.setClearColor(0xf6f5f1);
+view.appendChild(renderer.domElement);
+const scene = new THREE.Scene(), camera = new THREE.PerspectiveCamera(35, 1, 0.1, 1000);
+const controls = new THREE.OrbitControls(camera, renderer.domElement);
+scene.add(new THREE.AmbientLight(0xffffff, 0.55)); const sun = new THREE.DirectionalLight(0xffffff, 0.8); sun.position.set(5, 10, 8); scene.add(sun);
+const sun2 = new THREE.DirectionalLight(0xffffff, 0.45); sun2.position.set(-6, -10, -5); scene.add(sun2);
+let groupFabric = new THREE.Group(), groupThreads = new THREE.Group(); scene.add(groupFabric, groupThreads);
+const matN = new THREE.MeshStandardMaterial({ color: 0x1565c0, roughness: 0.5 }), matL = new THREE.MeshStandardMaterial({ color: 0xe64a19, roughness: 0.5 });
+const matN2 = new THREE.MeshStandardMaterial({ color: 0x90caf9, roughness: 0.6, transparent: true, opacity: 0.45, depthWrite: false });
+const matL2 = new THREE.MeshStandardMaterial({ color: 0xffab91, roughness: 0.6, transparent: true, opacity: 0.45, depthWrite: false });
+const matNow = new THREE.MeshBasicMaterial({ color: 0xff9800, transparent: true, opacity: 0.85 });
+const matFab = new THREE.MeshStandardMaterial({ color: 0xd8cfbd, roughness: 0.9, transparent: true, opacity: 0.45, depthWrite: false, side: THREE.DoubleSide });
+const matHole = new THREE.MeshStandardMaterial({ color: 0x6d6457, roughness: 0.8 });
+function profile() {
+  const top = [], h = V('h'), x0 = -G.s, x1 = G.N * G.s + G.s;
+  const lowY = Math.min(h, V('h2')) / 2;
+  top.push([x0, thickAt(x0) / 2]);
+  for (const c of G.corners) {
+    const arc = []; for (let i = 0; i <= 10; i++) { const a = Math.PI / 2 * i / 10;
+      arc.push(c.rising ? [c.x - c.R * Math.cos(a), c.hi / 2 - c.R * (1 - Math.sin(a))] : [c.x + c.R * Math.sin(a), c.hi / 2 - c.R * (1 - Math.cos(a))]); }
+    if (c.rising) top.push([c.xe, lowY], ...arc); else top.push(...arc, [c.xe, lowY]);
+  }
+  top.push([x1, thickAt(x1) / 2]);
+  const shape = new THREE.Shape();
+  top.forEach(([x, y], i) => i ? shape.lineTo(x, y) : shape.moveTo(x, y));
+  for (let i = top.length - 1; i >= 0; i--) shape.lineTo(top[i][0], -top[i][1]);
+  shape.closePath();
+  return shape;
+}
+function rebuildFabric() {
+  scene.remove(groupFabric); groupFabric = new THREE.Group(); scene.add(groupFabric);
+  if (!$('fab').checked) return;
+  const depth = 6, geo = new THREE.ExtrudeGeometry(profile(), { depth, bevelEnabled: false });
+  geo.translate(0, 0, -depth / 2);
+  groupFabric.add(new THREE.Mesh(geo, matFab));
+  const sh = new THREE.Shape(), L = Math.min(2.6, 0.9 * G.s), W = 0.55 * L / 2.6;      // start mark: sewing direction +X
+  sh.moveTo(L, 0); sh.lineTo(0.65 * L, W); sh.lineTo(0.65 * L, 0.36 * W); sh.lineTo(0, 0.36 * W);
+  sh.lineTo(0, -0.36 * W); sh.lineTo(0.65 * L, -0.36 * W); sh.lineTo(0.65 * L, -W); sh.lineTo(L, 0);
+  const mark = new THREE.Mesh(new THREE.ShapeGeometry(sh), new THREE.MeshBasicMaterial({ color: 0x607d8b, transparent: true, opacity: 0.35, depthWrite: false, side: THREE.DoubleSide }));
+  mark.rotation.x = -Math.PI / 2; mark.position.set(-G.s * 0.9, thickAt(-G.s) / 2 + 0.02, 1.2); mark.renderOrder = 10; groupFabric.add(mark);
+  const rh = V('hole') / 2;
+  for (const p of G.punct) {
+    if (p.post) {                           // the post that secures the end of the chain (under the back)
+      const post = new THREE.Mesh(new THREE.CylinderGeometry(rh * 0.8, rh * 0.8, 1.6, 20), new THREE.MeshStandardMaterial({ color: 0x8d6e63, roughness: 0.7 }));
+      post.position.set(p.x, p.bot - 0.8, 0); groupFabric.add(post); continue;
+    }
+    const cyl = new THREE.Mesh(new THREE.CylinderGeometry(rh, rh, p.top - p.bot, 24, 1, true), new THREE.MeshStandardMaterial({ color: 0x8a8070, transparent: true, opacity: 0.5, side: THREE.DoubleSide, depthWrite: false }));
+    cyl.position.set(p.x, 0, 0); groupFabric.add(cyl);
+    // the rim drawn ON the rounded hole edge (its 45° point), not at the sharp corner that the rounding cuts away
+    const rho = V('rho'), k45 = rho * (1 - Math.SQRT1_2);
+    for (const [y, sg] of [[p.top, -1], [p.bot, 1]]) { const ring = new THREE.Mesh(new THREE.TorusGeometry(rh + k45, 0.03, 6, 32), matHole); ring.rotation.x = Math.PI / 2; ring.position.set(p.x, y + sg * k45, 0); groupFabric.add(ring); }
+  }
+}
+function capEnds(m, pts, r) {   // closed ends: a ball of the thread radius on both ends (no hollow tubes)
+  for (const p of [pts[0], pts[pts.length - 1]]) { const s = new THREE.Mesh(new THREE.SphereGeometry(r, 12, 8), m.material); s.position.copy(p); m.add(s); }
+  return m;
+}
+function tube(pts, mat, r) { return capEnds(new THREE.Mesh(new THREE.TubeGeometry(new THREE.CatmullRomCurve3(pts, false, 'centripetal'), Math.max(16, pts.length * 3), r, 10, false), mat), pts, r); }
+function splitAt(pts, P) { if (!P) return 0; let best = 1e9, cut = 0; pts.forEach((q, i) => { const dd = q.distanceTo(P); if (dd < best) { best = dd; cut = i; } }); return cut; }
+function rebuildThreads() {
+  scene.remove(groupThreads); groupThreads.traverse(o => o.geometry && o.geometry.dispose()); groupThreads = new THREE.Group(); scene.add(groupThreads);
+  const r = V('td') / 2, PN = needlePath(knots), PL = looperPath(knots), m = knots.length;
+  if (m === G.N || m === 0 && !running) groupThreads.add(tube(PN.pts, matN, r), tube(PL.pts, matL, r));
+  else {
+    for (const [P, dark, light] of [[PN, matN, matN2], [PL, matL, matL2]]) {
+      const cut = splitAt(P.pts, P.cutP);
+      if (cut >= 1) groupThreads.add(tube(P.pts.slice(0, cut + 1), dark, r));
+      groupThreads.add(tube(P.pts.slice(Math.max(0, cut)), light, r * 0.95));
+    }
+    if (m > 0) { const g = stitchGeom(m - 1, knots[m - 1]), ring = new THREE.Mesh(new THREE.TorusGeometry(V('hole') / 2 + 0.15, 0.04, 8, 40), matNow);
+      ring.position.copy(g.C); groupThreads.add(ring); }                          // ring round the needle loop just formed
+  }
+  $('info').textContent =
+    `stitches formed: ${m} / ${G.N}\n` +
+    (m ? `lean of the needle loop along the seam (a, mm): ${knots.map(q => q.a.toFixed(2)).join(' ')}\n` +
+         `extra depth of the needle loop (e, mm): ${knots.map(q => q.e.toFixed(2)).join(' ')}\n` +
+         '' : '') +
+    `thread length: needle ${PN.len.toFixed(2)}  looper ${PL.len.toFixed(2)} mm`;
+}
+function frame() {
+  const w = view.clientWidth, h = view.clientHeight; renderer.setSize(w, h, false); renderer.domElement.style.width = w + 'px'; renderer.domElement.style.height = h + 'px';
+  camera.aspect = w / h; camera.updateProjectionMatrix();
+}
+function aim() { const cx = (G.N - 1) * G.s / 2; controls.target.set(cx, 0, 0); camera.position.set(cx - G.N * G.s * 0.15, -G.N * G.s * 0.45, G.N * G.s * 0.75 + 6); controls.update(); }
+function all() { buildSeam(); restart(); while (stepOnce()); rebuildFabric(); rebuildThreads(); }
+(function loop() { requestAnimationFrame(loop); controls.update(); renderer.render(scene, camera); })();
+
+// ---- ui ----
+let running = false;
+$('sew').onclick = () => { if (running) return; running = true; restart(); rebuildThreads();
+  (function go() { stepOnce(); rebuildThreads(); if (knots.length < G.N) setTimeout(go, 300); else running = false; })(); };
+function holeRule() { const h = $('hole'), min = 2 * V('td'); h.min = Math.max(0.2, min).toFixed(2); if (+h.value < min - 1e-9) h.value = min.toFixed(2); }
+function labels() {
+  holeRule();
+  for (const [id, f] of [['tn', 2], ['tl', 2], ['n', 0], ['s', 1], ['h', 2], ['h2', 2], ['a', 0], ['w', 0], ['off', 2], ['rc', 2], ['hole', 2], ['rho', 2], ['td', 2]])
+    $('v' + id.charAt(0).toUpperCase() + id.slice(1)).textContent = (+$(id).value).toFixed(f);
+}
+// while dragging only the number follows; the heavy re-sewing runs when the slider is released
+function later(job) {                      // show the banner, let the browser paint it, then compute
+  $('busy').textContent = 'computing… please wait'; $('wait').style.display = 'block'; document.body.classList.add('busy');
+  let done = false;                         // after two frames (banner painted) — or after 120 ms if frames do not come
+  const go = () => { if (done) return; done = true;
+    try { job(); } finally { $('busy').textContent = ''; $('wait').style.display = 'none'; document.body.classList.remove('busy'); } };
+  requestAnimationFrame(() => requestAnimationFrame(() => setTimeout(go, 0)));
+  setTimeout(go, 120);
+}
+const SEAM = ['n', 's', 'h', 'h2', 'a', 'w', 'off', 'rc', 'hole', 'rho', 'td'];
+for (const id of ['tn', 'tl', ...SEAM]) $(id).addEventListener('input', labels);
+for (const id of ['tn', 'tl']) $(id).addEventListener('change', () => later(() => { if (!running) { restart(); while (stepOnce()); } rebuildThreads(); }));
+for (const id of SEAM) $(id).addEventListener('change', () => later(all));
+$('fab').addEventListener('input', rebuildFabric);
+addEventListener('resize', frame);
+labels(); $('ver').textContent = 'v' + APP_VERSION; frame(); all(); aim();
+</script>
+</body>
+</html>

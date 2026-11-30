@@ -1,0 +1,205 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Thread March Rings</title>
+<style>
+  :root { --bg: #f6f5f1; --panel: #ffffff; --ink: #222; --muted: #777; --line: #ddd; }
+  * { box-sizing: border-box; }
+  html, body { margin: 0; height: 100%; background: var(--bg); color: var(--ink); font: 13px/1.4 system-ui, sans-serif; }
+  #wrap { display: flex; height: 100%; }
+  #cv { flex: 1; min-width: 0; width: 0; height: 100%; display: block; }
+  #side { width: 310px; padding: 12px 14px; background: var(--panel); border-left: 1px solid var(--line); overflow-y: auto; }
+  h1 { font-size: 15px; margin: 0 0 4px; }
+  .hint { color: var(--muted); font-size: 12px; margin-bottom: 10px; }
+  label { display: block; margin-top: 8px; }
+  label span { float: right; font-variant-numeric: tabular-nums; }
+  input[type=range] { width: 100%; }
+  button { margin: 10px 6px 0 0; padding: 4px 10px; }
+  pre { background: #f2f2ee; padding: 8px; font-size: 12px; white-space: pre-wrap; margin-top: 12px; }
+  #ver, #save, #replay, #load, #logInfo { display: none !important; }
+</style>
+</head>
+<body>
+<div id="wrap">
+  <canvas id="cv"></canvas>
+  <div id="side">
+    <h1>Thread march 2D — step 3: one row <small id="ver" style="color:#999;font-weight:normal"></small></h1>
+    <div class="hint">
+      One thread, one row of rings, serpentine (over, under, over…). The march goes from the start, stitch by stitch:
+      stitch k starts from the FROZEN point of stitch k−1. Frozen part = dark, live tail = bright, global solution = dashed.
+      Drag a ring: only the stitches after it are marched again. Drag S / E too.
+    </div>
+    <label>Rings N <span id="vN"></span><input id="n" type="range" min="3" max="1000" step="1" value="24"></label>
+    <label>Stitch length (ring spacing), mm <span id="vS"></span><input id="s" type="range" min="2" max="12" step="0.1" value="6"></label>
+    <label>Ring radius, mm <span id="vR"></span><input id="r" type="range" min="0.3" max="2.8" step="0.05" value="1.5"></label>
+    <label><input id="glob" type="checkbox" checked> show global solution (whole thread at once, dashed)</label>
+    <button id="step">Step</button><button id="run">Run</button><button id="instant">Instant</button><button id="restart">Restart march</button><button id="reset">Reset scene</button>
+    <pre id="info"></pre>
+  </div>
+</div>
+<script>
+const APP_VERSION = '3.0';
+const $ = id => document.getElementById(id);
+const TAU = 2 * Math.PI, mod2 = a => ((a % TAU) + TAU) % TAU;
+
+// ---- scene ----
+let rings = [], S = null, E = null;
+function buildScene() {
+  const n = +$('n').value, s = +$('s').value, r = +$('r').value;
+  rings = []; for (let k = 0; k < n; k++) rings.push({ x: k * s, y: 0, r, s: k % 2 ? 1 : -1 });   // −1 = thread over, +1 = under
+  S = { x: -s, y: 0 }; E = { x: n * s, y: 0 };
+}
+const pt = o => ({ x: o.x, y: o.y, r: 0, s: 1 });
+
+// common tangent leaving a (wrapping a in direction a.s) and arriving at b (wrapping b in direction b.s)
+function tangent(a, b) {
+  const ra = a.s * a.r, rb = b.s * b.r, dx = b.x - a.x, dy = b.y - a.y, D = Math.hypot(dx, dy) || 1e-9;
+  const c = Math.max(-1, Math.min(1, (ra - rb) / D)), sn = -Math.sqrt(1 - c * c), ux = dx / D, uy = dy / D;
+  const nx = c * ux - sn * uy, ny = c * uy + sn * ux;
+  return { p1: { x: a.x + ra * nx, y: a.y + ra * ny }, p2: { x: b.x + rb * nx, y: b.y + rb * ny } };
+}
+// arc points on ring c from point p to point q, going in direction c.s (polyline, floating N by tolerance 0.02 mm)
+function arcPts(c, p, q) {
+  const a0 = Math.atan2(p.y - c.y, p.x - c.x), a1 = Math.atan2(q.y - c.y, q.x - c.x), th = mod2(c.s > 0 ? a1 - a0 : a0 - a1);
+  const dphi = 0.02 < c.r ? 2 * Math.acos(1 - 0.02 / c.r) : Math.PI, N = th < 1e-9 ? 0 : Math.min(64, Math.max(2, Math.ceil(th / dphi)));
+  const out = []; for (let i = 1; i <= N; i++) { const a = a0 + c.s * th * i / N; out.push({ x: c.x + c.r * Math.cos(a), y: c.y + c.r * Math.sin(a) }); }
+  return { pts: out, len: c.r * th, th };
+}
+
+// ---- the march ----
+// frozen = polyline from S up to the arrival point P on ring `done-1` (all of it fixed for good);
+// stitch k: from P, round ring k-1 to the tangent towards ring k, straight to the arrival point on ring k → frozen.
+let frozen = [], frozenLen = 0, done = 0, P = null, perStitch = [];   // perStitch[k] = {pts index, length}
+function restart() { frozen = [{ x: S.x, y: S.y }]; frozenLen = 0; done = 0; P = null; perStitch = []; }
+// element from which the thread leaves the last frozen point: the ring it lies on, or the point itself
+function fromElem() {
+  if (done === 0) return { el: pt(S), onRing: null };
+  const c = rings[done - 1]; return { el: c, onRing: c };
+}
+function stepOnce() {
+  if (done >= rings.length) return false;
+  const next = rings[done], { el, onRing } = fromElem(), t = tangent(el, next);
+  const add = [];
+  let len = 0;
+  if (onRing) { const a = arcPts(onRing, P, t.p1);
+    if (a.th > Math.PI * 1.5) {                                   // the frozen point is already past the departure:
+      const t2 = tangent(pt(P), next); add.push(t2.p2); len += Math.hypot(t2.p2.x - P.x, t2.p2.y - P.y); P = t2.p2; }  // leave from P itself
+    else { add.push(...a.pts, t.p2); len += a.len + Math.hypot(t.p2.x - t.p1.x, t.p2.y - t.p1.y); P = t.p2; } }
+  else { add.push(t.p2); len += Math.hypot(t.p2.x - t.p1.x, t.p2.y - t.p1.y); P = t.p2; }
+  perStitch.push({ from: frozen.length, len });
+  frozen.push(...add); frozenLen += len; done++;
+  return true;
+}
+// live tail: from the frozen point round the current ring to the feed E
+function liveTail() {
+  const { el, onRing } = fromElem(), t = tangent(el, pt(E)), out = [];
+  let len = 0;
+  if (onRing) { const a = arcPts(onRing, P, t.p1);
+    if (a.th > Math.PI * 1.5) { out.push(P, { x: E.x, y: E.y }); len = Math.hypot(E.x - P.x, E.y - P.y); }
+    else { out.push(P, ...a.pts, { x: E.x, y: E.y }); len = a.len + Math.hypot(E.x - t.p1.x, E.y - t.p1.y); } }
+  else { out.push({ x: S.x, y: S.y }, { x: E.x, y: E.y }); len = Math.hypot(E.x - S.x, E.y - S.y); }
+  return { pts: out, len };
+}
+// global solution (no memory): the whole thread at once through all rings with today's positions
+function globalPath() {
+  const els = [pt(S), ...rings, pt(E)], pts = [{ x: S.x, y: S.y }]; let len = 0, prev = null;
+  for (let j = 0; j < els.length - 1; j++) {
+    const t = tangent(els[j], els[j + 1]);
+    if (prev) { const a = arcPts(els[j], prev, t.p1); pts.push(...a.pts); len += a.len; }
+    pts.push(t.p2); len += Math.hypot(t.p2.x - t.p1.x, t.p2.y - t.p1.y); prev = t.p2;
+  }
+  return { pts, len };
+}
+// a ring moved: everything from that ring on is marched again, the stitches before it stay frozen
+function rewindTo(i) {
+  const target = done;
+  if (i < done) {
+    // cut the frozen polyline back to the arrival point on ring i-1 (end of stitch i-1)
+    const keep = i === 0 ? 1 : perStitch[i].from;
+    frozen.length = keep; perStitch.length = i; done = i;
+    if (i === 0) frozen[0] = { x: S.x, y: S.y };                       // the start itself moved
+    frozenLen = perStitch.reduce((s, p) => s + p.len, 0);
+    P = i === 0 ? null : frozen[frozen.length - 1];
+  }
+  while (done < target) stepOnce();
+}
+
+// ---- view ----
+const cv = $('cv'), g = cv.getContext('2d');
+let W, H, scale = 8, ox = 0, oy = 0, timing = '';
+function fit() {
+  const x0 = Math.min(S.x, ...rings.map(c => c.x - c.r)) - 3, x1 = Math.max(E.x, ...rings.map(c => c.x + c.r)) + 3;
+  scale = Math.min(W / (x1 - x0), H / 30); ox = W / 2 - (x0 + x1) / 2 * scale; oy = H / 2;
+}
+function resize() { const d = devicePixelRatio || 1; W = cv.clientWidth; H = cv.clientHeight; cv.width = W * d; cv.height = H * d; g.setTransform(d, 0, 0, d, 0, 0); fit(); draw(); }
+const sx = x => ox + x * scale, sy = y => oy - y * scale, wx = X => (X - ox) / scale, wy = Y => (oy - Y) / scale;
+function line(pts, color, w, dash) {
+  if (pts.length < 2) return;
+  g.beginPath(); g.moveTo(sx(pts[0].x), sy(pts[0].y)); for (const q of pts.slice(1)) g.lineTo(sx(q.x), sy(q.y));
+  g.setLineDash(dash || []); g.strokeStyle = color; g.lineWidth = w; g.lineCap = g.lineJoin = 'round'; g.stroke(); g.setLineDash([]);
+}
+function draw() {
+  if (!W) return;
+  g.clearRect(0, 0, W, H);
+  rings.forEach((c, k) => {
+    g.beginPath(); g.arc(sx(c.x), sy(c.y), Math.max(1, c.r * scale), 0, TAU);
+    g.fillStyle = k < done ? '#cfcac0' : '#e4e0d8'; g.fill(); g.strokeStyle = k === drag?.i ? '#333' : '#9a948a'; g.lineWidth = 1; g.stroke();
+  });
+  const G = globalPath(), L = liveTail();
+  if ($('glob').checked) line(G.pts, '#888', 1.5, [6, 4]);
+  line(frozen, '#0d47a1', 3);
+  line(L.pts, '#42a5f5', 2.5);
+  for (const [q, nm] of [[S, 'S'], [E, 'E']]) {
+    g.beginPath(); g.arc(sx(q.x), sy(q.y), 6, 0, TAU); g.fillStyle = nm === 'S' ? '#2e7d32' : '#6a1b9a'; g.fill();
+    g.fillStyle = '#222'; g.font = 'bold 12px system-ui'; g.textAlign = 'center'; g.textBaseline = 'bottom'; g.fillText(nm, sx(q.x), sy(q.y) - 8);
+  }
+  if (done > 0 && done <= rings.length && P) { g.beginPath(); g.arc(sx(P.x), sy(P.y), 5, 0, TAU); g.strokeStyle = '#ef6c00'; g.lineWidth = 2; g.stroke(); }
+  const total = frozenLen + L.len;
+  $('info').textContent =
+    `stitches frozen: ${done} / ${rings.length}\n` +
+    `thread: frozen ${frozenLen.toFixed(3)} + live ${L.len.toFixed(3)} = ${total.toFixed(3)} mm\n` +
+    `global (no memory): ${G.len.toFixed(3)} mm` + (done === rings.length ? `\ndifference march − global: ${(total - G.len).toFixed(4)} mm` : '') +
+    (done ? `\nper stitch: ${(perStitch.slice(1).reduce((s, p) => s + p.len, 0) / Math.max(1, done - 1)).toFixed(3)} mm (without the first)` : '') +
+    (timing ? '\n' + timing : '');
+}
+
+// ---- interaction ----
+let drag = null, running = false;
+function hit(X, Y) {
+  if (Math.hypot(X - sx(S.x), Y - sy(S.y)) < 10) return { who: 'S' };
+  if (Math.hypot(X - sx(E.x), Y - sy(E.y)) < 10) return { who: 'E' };
+  for (let k = 0; k < rings.length; k++) { const c = rings[k]; if (Math.hypot(X - sx(c.x), Y - sy(c.y)) < Math.max(6, c.r * scale + 4)) return { who: 'ring', i: k }; }
+  return null;
+}
+cv.addEventListener('pointerdown', e => { const h = hit(e.offsetX, e.offsetY); if (!h) return;
+  const o = h.who === 'S' ? S : h.who === 'E' ? E : rings[h.i];
+  drag = { ...h, o, dx: o.x - wx(e.offsetX), dy: o.y - wy(e.offsetY) }; cv.setPointerCapture(e.pointerId); });
+cv.addEventListener('pointermove', e => {
+  if (!drag) { cv.style.cursor = hit(e.offsetX, e.offsetY) ? 'grab' : 'default'; return; }
+  drag.o.x = wx(e.offsetX) + drag.dx; drag.o.y = wy(e.offsetY) + drag.dy;
+  if (drag.who === 'S') rewindTo(0); else if (drag.who === 'ring') rewindTo(drag.i);   // E = the feed: only the live tail
+  draw();
+});
+cv.addEventListener('pointerup', () => { drag = null; draw(); });
+$('step').onclick = () => { stepOnce(); timing = ''; draw(); };
+$('run').onclick = () => { if (running) return; running = true; timing = '';
+  (function frame() { stepOnce(); draw(); if (done < rings.length) requestAnimationFrame(frame); else running = false; })(); };
+$('instant').onclick = () => {
+  restart(); let t0 = performance.now(), reps = 0;
+  do { restart(); while (stepOnce()); reps++; } while (performance.now() - t0 < 50);   // repeat for a measurable time
+  const tm = (performance.now() - t0) / reps;
+  t0 = performance.now(); let rg = 0; do { globalPath(); rg++; } while (performance.now() - t0 < 50);
+  timing = `march of ${rings.length} stitches: ${tm.toFixed(3)} ms (${(tm / rings.length * 1000).toFixed(2)} µs per stitch)`;
+  draw(); };
+$('restart').onclick = () => { restart(); timing = ''; draw(); };
+$('reset').onclick = () => { buildScene(); restart(); timing = ''; fit(); draw(); };
+function labels() { $('vN').textContent = $('n').value; $('vS').textContent = (+$('s').value).toFixed(1); $('vR').textContent = (+$('r').value).toFixed(2); }
+for (const id of ['n', 's', 'r']) $(id).addEventListener('input', () => { labels(); buildScene(); restart(); timing = ''; fit(); draw(); });
+$('glob').addEventListener('input', draw);
+addEventListener('resize', resize);
+labels(); buildScene(); restart(); $('ver').textContent = 'v' + APP_VERSION; resize();
+</script>
+</body>
+</html>

@@ -1,0 +1,348 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Thread March Draft</title>
+<style>
+  :root { --bg: #f4f6f8; --panel: #ffffff; --ink: #222; --muted: #777; --line: #ddd; }
+  * { box-sizing: border-box; }
+  html, body { margin: 0; height: 100%; background: var(--bg); color: var(--ink); font: 13px/1.4 system-ui, sans-serif; }
+  #wrap { display: flex; height: 100%; }
+  #view { flex: 1; min-width: 0; position: relative; }
+  #view canvas { display: block; }
+  #side { position: absolute; top: 10px; left: 10px; z-index: 4; width: 260px; padding: 10px 12px; background: var(--panel);
+          border: 1px solid #ccc; border-radius: 6px; }
+  h1 { font-size: 15px; margin: 0 0 4px; }
+  .hint { color: var(--muted); font-size: 12px; margin-bottom: 8px; }
+  label { display: block; margin-top: 7px; }
+  .g { display: grid; grid-template-columns: 82px 1fr 52px; align-items: center; column-gap: 6px; row-gap: 2px; margin-top: 6px; }
+  .g input { width: 100%; margin: 0; }
+  button { margin: 8px 6px 0 0; padding: 4px 10px; }
+  pre { background: #f2f2ee; padding: 8px; font-size: 12px; white-space: pre-wrap; margin-top: 10px; }
+  pre:empty { display: none; }
+  #look { position: absolute; top: 12px; left: 50%; transform: translateX(-50%); z-index: 4; display: flex;
+          border: 1px solid #ccc; border-radius: 6px; overflow: hidden; background: #fff; }
+  #look button { margin: 0; border: 0; padding: 5px 14px; background: #fff; cursor: pointer; font: 13px system-ui, sans-serif; }
+  #look button.on { background: #1E88E5; color: #fff; }
+  #wait { display: none; position: absolute; left: 50%; top: 12%; transform: translate(-50%, -50%); z-index: 5;
+    background: rgba(255, 243, 224, 0.95); color: #e65100; border: 2px solid #ff9800; border-radius: 10px;
+    padding: 10px 22px; font: 600 16px system-ui, sans-serif; box-shadow: 0 4px 18px rgba(0,0,0,0.15); }
+</style>
+</head>
+<body>
+<div id="wrap">
+  <div id="view"><div id="wait"></div>
+    <div id="look"><button data-look="plain" class="on">Plain</button><button data-look="twisted">Twisted</button></div></div>
+  <div id="side">
+    <h1 id="title"> <small id="ver" style="display:none"></small></h1>
+    <div class="hint">
+      Automatic draft: the hand-drawn shape of this stitch gives the topology, then the march relaxes it
+      stitch by stitch along the seam. Not tuned per stitch yet.
+    </div>
+    <input id="orig" type="checkbox" hidden>
+    <div class="g">
+      <span>Stitches</span><input id="cnt" type="range"><span id="cntV"></span>
+      <span>Stitch length</span><input id="pit" type="range"><span id="pitV"></span>
+      <span id="widL">Width</span><input id="wid" type="range" min="50" max="200" step="10" value="100"><span id="widV"></span>
+    </div>
+    <label><input id="fab" type="checkbox" checked> show fabric</label>
+    <button id="again">March again (animated)</button>
+    <button id="glb" style="display:none" title="the threads and the fabric as a glTF model (Blender, Windows 3D Viewer …)">⬇ Download 3D model (.glb)</button>
+    <pre id="info"></pre>
+  </div>
+</div>
+<script src="https://cdnjs.cloudflare.com/ajax/libs/three.js/r128/three.min.js"></script>
+<script src="https://cdn.jsdelivr.net/npm/three@0.128.0/examples/js/controls/OrbitControls.js"></script>
+<script>
+// d1.0 2026-11-29  generic draft: any hand model (data/<key>.js, extracted from results/stitch_3d/<key>.html) relaxed by
+//                  the march: free point chains, shortening, contacts thread↔thread (grid), fabric boxes with holes
+const APP_VERSION = 'd1.0';
+const $ = id => document.getElementById(id);
+const KEY = new URLSearchParams(location.search).get('s') || '301';
+const tag = document.createElement('script'); tag.src = 'data/' + KEY + '.js'; tag.onload = () => init(); tag.onerror = () => { $('info').textContent = 'no data for ' + KEY; };
+document.head.appendChild(tag);
+
+// ---- model (hand-model units: 1 mm = 1.5; x along the seam, y across, z up; sewing −X) ----
+let D = null, TH = [], R = 0.1, dd = 0.2, L = 3.75, BOX = [], HOLE = [];
+const v3 = (x, y, z) => new THREE.Vector3(x, y, z);
+function resample(pts, h) {
+  const out = [pts[0].clone()]; let acc = 0, prev = pts[0].clone(), i = 1;
+  let total = 0; for (let k = 1; k < pts.length; k++) total += pts[k].distanceTo(pts[k - 1]);
+  const n = Math.max(2, Math.round(total / h)), step = total / n; let target = step;
+  while (i < pts.length && out.length < n) { const seg = pts[i].distanceTo(prev);
+    if (acc + seg >= target) { const q = prev.clone().lerp(pts[i], (target - acc) / seg); out.push(q); acc = target; prev = q; target += step; }
+    else { acc += seg; prev = pts[i].clone(); i++; } }
+  out.push(pts[pts.length - 1].clone()); return out;
+}
+// ---- seam parameters: the hand model is periodic along x, so the seam is changed on the data before the march:
+//      stitches = periods cut out or repeated in the middle (the low-x end stays, the high-x end moves),
+//      stitch length = x stretched, width = y stretched (hole radius and thread stay) ----
+const MM = 1.5, REP = { '304_1Z': 2, '304_3Z': 6 };                 // punctures per pattern period
+let PER = null, DT = null;
+function findPeriods() {                     // per thread: index period c, direction s, start index i0, periods removable
+  const g = D.globals, P = g.L * (REP[D.key] || 1), tol = 3e-3;
+  return D.threads.map(th => {
+    const p = th.pts, n = p.length; let best = null;
+    for (let c = 1; c < n; c++) for (const s of [1, -1]) {
+      const run = new Set();
+      for (let i = 0; i + c < n; i++) if (Math.abs(p[i + c][0] - p[i][0] - s * P) < tol && Math.abs(p[i + c][1] - p[i][1]) < tol && Math.abs(p[i + c][2] - p[i][2]) < tol) run.add(i);
+      if (run.size && (!best || run.size > best.run.size)) best = { c, s, run };
+    }
+    if (!best) return null;
+    let i0 = -1, chain = 0;                  // the start with the longest chain i0, i0+c, i0+2c … inside the periodic run
+    for (const i of best.run) { let k = 0; while (best.run.has(i + k * best.c)) k++; if (k > chain) { chain = k; i0 = i; } }
+    return { c: best.c, s: best.s, i0, chain };
+  });
+}
+function buildSeam() {
+  const g = D.globals, rp = REP[D.key] || 1, P = g.L * rp, m = Math.round((V('cnt') - g.N) / rp);
+  const f = V('pit') * MM / g.L, wy = hasWidth() ? V('wid') / 100 : 1;
+  const threads = D.threads.map((th, ti) => {
+    const p = th.pts.map(q => q.slice()), pr = PER[ti]; if (!pr || m === 0) return { color: th.color, pts: p };
+    const sh = (a, dx) => a.map(q => [q[0] + dx, q[1], q[2]]), { c, s, i0 } = pr;
+    let out;
+    if (m > 0) { const head = p.slice(0, i0), per = p.slice(i0, i0 + c), tail = p.slice(i0 + c); out = head;
+      for (let k = 0; k <= m; k++) out = out.concat(sh(per, k * s * P)); out = out.concat(sh(tail, m * s * P)); }
+    else out = p.slice(0, i0).concat(sh(p.slice(i0 - m * c), m * s * P));
+    return { color: th.color, pts: s < 0 ? sh(out, m * P) : out };
+  });
+  // holes: cut just after the first puncture; the row of punctures is regular, so any cut gives the same seam
+  const xs = [...new Set(D.holes.map(h => +h[0].toFixed(3)))].sort((a, b) => a - b), xc = xs.length > 1 ? (xs[0] + xs[1]) / 2 : 0;
+  let holes = [];
+  for (const h of D.holes) { if (h[0] <= xc) holes.push(h.slice()); else if (m >= 0 || h[0] > xc - m * P) holes.push([h[0] + m * P, h[1], h[2]]); }
+  for (let j = 0; j < m; j++) for (const h of D.holes) if (h[0] > xc && h[0] <= xc + P) holes.push([h[0] + j * P, h[1], h[2]]);
+  let boxes = D.boxes.map(b => { const q = b.box.slice(); if (q[3] > xc) q[3] += m * P; if (q[0] > xc) q[0] += m * P; return q; });
+  const x0 = xs[0] || 0, X = x => x0 + (x - x0) * f;              // stitch length: stretch x from the first puncture
+  for (const t of threads) for (const q of t.pts) { q[0] = X(q[0]); q[1] *= wy; }
+  holes = holes.map(h => [X(h[0]), h[1] * wy, h[2]]);
+  boxes = boxes.map(b => [X(b[0]), b[1] * wy, b[2], X(b[3]), b[4] * wy, b[5]]);
+  return { L: g.L * f, N: g.N + m * rp, threads, boxes, holes };
+}
+const hasWidth = () => /^(304|5|6)/.test(D.key);
+const V = id => +$(id).value;
+function setup() {
+  DT = buildSeam();
+  R = D.globals.R || 0.1; dd = 2 * R; L = DT.L;
+  BOX = DT.boxes; HOLE = DT.holes;
+  TH = DT.threads.map(t => { const P = resample(t.pts.map(p => v3(p[0], p[1], p[2])), 0.6 * dd);
+    return { color: t.color, P, state: P.map(() => 0) }; });             // state: 0 = not sewn yet, 1 = active, 2 = frozen
+}
+// fabric: a point of a thread inside a box (grown by R) must be inside a hole (vertical, radius of the mark), else it is
+// pushed to the nearest way out: top / bottom face, a side face (cut edge) or the wall of the nearest hole
+function fabricPush(p) {
+  for (const b of BOX) {
+    if (p.x < b[0] - R || p.x > b[3] + R || p.y < b[1] - R || p.y > b[4] + R || p.z < b[2] - R || p.z > b[5] + R) continue;
+    let near = null, nd = Infinity;
+    for (const h of HOLE) { const r = Math.hypot(p.x - h[0], p.y - h[1]); if (r < nd) { nd = r; near = h; } }
+    if (near && nd <= near[2] - R) continue;                           // inside a puncture: free
+    const c = [[b[5] + R - p.z, 'zt'], [p.z - (b[2] - R), 'zb'], [b[4] + R - p.y, 'yt'], [p.y - (b[1] - R), 'yb']];
+    if (near && nd < near[2] + R) c.push([nd - (near[2] - R), 'h']);
+    c.sort((a, b2) => a[0] - b2[0]);
+    const [, w] = c[0];
+    if (w === 'zt') p.z = b[5] + R; else if (w === 'zb') p.z = b[2] - R; else if (w === 'yt') p.y = b[4] + R; else if (w === 'yb') p.y = b[1] - R;
+    else { const k = (near[2] - R) / (nd || 1e-9); p.x = near[0] + (p.x - near[0]) * k; p.y = near[1] + (p.y - near[1]) * k; }
+  }
+}
+const gkey = (ix, iy, iz) => (ix * 73856093) ^ (iy * 19349663) ^ (iz * 83492791);
+function relaxWindow(iters) {
+  for (let it = 0; it < iters; it++) {
+    const shorten = it < iters - 30;
+    if (shorten) for (const t of TH) { const P = t.P, old = P.map(p => p.clone());
+      for (let i = 1; i < P.length - 1; i++) if (t.state[i] === 1) P[i].lerp(old[i - 1].clone().add(old[i + 1]).multiplyScalar(0.5), 0.3); }
+    for (let rep = 0; rep < 3; rep++) {
+      const grid = new Map();
+      TH.forEach((t, ti) => t.P.forEach((p, i) => { const k = gkey(Math.floor(p.x / dd), Math.floor(p.y / dd), Math.floor(p.z / dd));
+        let a = grid.get(k); if (!a) grid.set(k, a = []); a.push(ti, i); }));
+      TH.forEach((t, ti) => t.P.forEach((p, i) => {
+        if (t.state[i] !== 1 || i === 0 || i === t.P.length - 1) return;
+        const ix = Math.floor(p.x / dd), iy = Math.floor(p.y / dd), iz = Math.floor(p.z / dd);
+        for (let a = -1; a <= 1; a++) for (let b = -1; b <= 1; b++) for (let e = -1; e <= 1; e++) {
+          const arr = grid.get(gkey(ix + a, iy + b, iz + e)); if (!arr) continue;
+          for (let n = 0; n < arr.length; n += 2) { const tj = arr[n], j = arr[n + 1];
+            if (tj === ti && Math.abs(j - i) <= 6) continue;
+            const q = TH[tj].P[j], dist = p.distanceTo(q); if (dist >= dd || dist < 1e-9) continue;
+            const moveQ = TH[tj].state[j] === 1 && j > 0 && j < TH[tj].P.length - 1;
+            const v = p.clone().sub(q).multiplyScalar((dd - dist) / dist * (moveQ ? 0.5 : 1));
+            p.add(v); if (moveQ) q.sub(v); }
+        }
+        fabricPush(p);
+      }));
+    }
+  }
+}
+let windows = [], wi = 0;
+function planMarch() {                       // sewing −X: from the largest x to the smallest, one stitch length per window
+  let xmax = -Infinity, xmin = Infinity; for (const t of TH) for (const p of t.P) { xmax = Math.max(xmax, p.x); xmin = Math.min(xmin, p.x); }
+  windows = []; for (let cx = xmax - 0.5 * L; cx > xmin - L; cx -= L) windows.push(cx);
+  wi = 0;
+}
+function stepWindow() {
+  const cx = windows[wi];
+  for (const t of TH) t.P.forEach((p, i) => { if (t.state[i] === 2) return;
+    if (p.x > cx + 0.6 * L) t.state[i] = 2; else if (p.x > cx - L) t.state[i] = 1; });
+  relaxWindow(150);
+  for (const t of TH) t.P.forEach((p, i) => { if (p.x > cx + 0.6 * L - L && t.state[i] === 1 && wi === windows.length - 1) t.state[i] = 2; });
+  wi++;
+}
+
+// ---- view ----
+const view = $('view');
+const renderer = new THREE.WebGLRenderer({ antialias: true }); renderer.setPixelRatio(devicePixelRatio || 1); renderer.setClearColor(0xf4f6f8);
+view.appendChild(renderer.domElement);
+const scene = new THREE.Scene(), camera = new THREE.PerspectiveCamera(35, 1, 0.1, 500); camera.up.set(0, 0, 1);
+const controls = new THREE.OrbitControls(camera, renderer.domElement);
+scene.add(new THREE.AmbientLight(0xffffff, 0.55)); const sun = new THREE.DirectionalLight(0xffffff, 0.8); sun.position.set(5, -8, 12); scene.add(sun);
+const sun2 = new THREE.DirectionalLight(0xffffff, 0.4); sun2.position.set(-6, 8, -10); scene.add(sun2);
+let gFab = new THREE.Group(), gTh = new THREE.Group(), gOrig = new THREE.Group(); scene.add(gFab, gTh, gOrig);
+function frame() { const w = view.clientWidth, h = view.clientHeight; renderer.setSize(w, h, false); renderer.domElement.style.width = w + 'px'; renderer.domElement.style.height = h + 'px'; camera.aspect = w / h; camera.updateProjectionMatrix(); }
+addEventListener('resize', frame);
+(function loop() { requestAnimationFrame(loop); controls.update(); renderer.render(scene, camera); })();
+function drawFabric() {
+  scene.remove(gFab); gFab = new THREE.Group(); scene.add(gFab); if (!$('fab').checked) return;
+  const mat = new THREE.MeshStandardMaterial({ color: 0xd8cfbd, roughness: 0.9, transparent: true, opacity: 0.4, depthWrite: false, side: THREE.DoubleSide });
+  for (const b of BOX) { const m = new THREE.Mesh(new THREE.BoxGeometry(b[3] - b[0], b[4] - b[1], b[5] - b[2]), mat); m.position.set((b[0] + b[3]) / 2, (b[1] + b[4]) / 2, (b[2] + b[5]) / 2); gFab.add(m); }
+  const rim = new THREE.MeshStandardMaterial({ color: 0x6d6457 });
+  let zt = -Infinity, zb = Infinity; for (const b of BOX) { zt = Math.max(zt, b[5]); zb = Math.min(zb, b[2]); }
+  for (const h of HOLE) for (const z of [zt, zb]) { const r = new THREE.Mesh(new THREE.TorusGeometry(h[2], 0.025, 6, 28), rim); r.position.set(h[0], h[1], z); gFab.add(r); }
+}
+// twisted thread look (3 strands, shading + small silhouette displacement), same shader as the rings toy;
+// turns along the thread = its length / twist pitch, so the twist does not stretch with the thread
+const TWIST_PITCH = 0.9;                     // model units per turn (1 mm = 1.5)
+function twistedMat(color, len) {
+  const m = new THREE.MeshStandardMaterial({ color, roughness: 0.62, metalness: 0.03 });
+  const u = { uTurns: { value: len / TWIST_PITCH }, uDisp: { value: 0.2 * R }, uBump: { value: 6.0 } };
+  m.extensions = { derivatives: true };
+  m.onBeforeCompile = shader => {
+  shader.uniforms.uTurns = u.uTurns; shader.uniforms.uDisp = u.uDisp; shader.uniforms.uBump = u.uBump;
+  shader.vertexShader = shader.vertexShader
+    .replace('#include <common>', '#include <common>\nvarying vec2 vThreadUv;\nuniform float uTurns;\nuniform float uDisp;')
+    .replace('#include <uv_vertex>', '#include <uv_vertex>\nvThreadUv = uv;')
+    .replace('#include <begin_vertex>', `#include <begin_vertex>
+      float vPhase = (uv.x * uTurns + uv.y) * 3.0 * 3.14159265;          // 3 strands per turn
+      float vStrand = pow(abs(sin(vPhase)), 0.65);                      // plump half-round strand: 0 groove, 1 crest
+      transformed += objectNormal * (vStrand - 0.5) * uDisp;`);
+  shader.fragmentShader = shader.fragmentShader
+    .replace('#include <common>', `#include <common>
+      varying vec2 vThreadUv;
+      uniform float uTurns;
+      uniform float uBump;
+      float hash(vec2 p) { return fract(sin(dot(p, vec2(127.1, 311.7))) * 43758.5453); }
+      float noise(vec2 p) {
+        vec2 i = floor(p), f = fract(p); f = f * f * (3.0 - 2.0 * f);
+        return mix(mix(hash(i), hash(i + vec2(1.0, 0.0)), f.x), mix(hash(i + vec2(0.0, 1.0)), hash(i + vec2(1.0, 1.0)), f.x), f.y);
+      }
+      float strandAt(vec2 uv) { return pow(abs(sin((uv.x * uTurns + uv.y) * 3.0 * 3.14159265)), 0.6); }
+      float fibresAt(vec2 uv) { return noise(vec2(uv.x * uTurns * 3.0, (uv.x * uTurns + uv.y) * 65.0)); }
+      float heightAt(vec2 uv) { return strandAt(uv) * 0.85 + fibresAt(uv) * 0.15; }`)
+    .replace('#include <color_fragment>', `#include <color_fragment>
+      float strand = strandAt(vThreadUv), fibres = fibresAt(vThreadUv);
+      diffuseColor.rgb *= mix(0.45, 1.08, smoothstep(0.0, 0.55, strand)) * mix(0.88, 1.08, fibres);`)
+    .replace('#include <normal_fragment_maps>', `#include <normal_fragment_maps>
+      {
+        float h = heightAt(vThreadUv);
+        vec2 dHdxy = vec2(dFdx(h), dFdy(h));
+        vec3 vSigmaX = dFdx(-vViewPosition), vSigmaY = dFdy(-vViewPosition), vN = normal;
+        vec3 R1 = cross(vSigmaY, vN), R2 = cross(vN, vSigmaX);
+        float fDet = dot(vSigmaX, R1);
+        vec3 vGrad = sign(fDet) * (dHdxy.x * R1 + dHdxy.y * R2);
+        normal = normalize(abs(fDet) * normal - vGrad * uBump);
+      }`)
+    .replace('#include <dithering_fragment>', `
+      float fresnel = pow(1.0 - clamp(abs(dot(normalize(vViewPosition), normal)), 0.0, 1.0), 2.2);
+      gl_FragColor.rgb += diffuseColor.rgb * fresnel * 0.28;
+      #include <dithering_fragment>`);
+};
+  return m;
+}
+function capEnds(m, pts, r, capMat) {   // closed ends: a ball of the thread radius on both ends (no hollow tubes)
+  for (const p of [pts[0], pts[pts.length - 1]]) { const s = new THREE.Mesh(new THREE.SphereGeometry(r, 12, 8), capMat || m.material); s.position.copy(p); m.add(s); }
+  return m;
+}
+function drawThreads() {
+  scene.remove(gTh); gTh.traverse(o => o.geometry && o.geometry.dispose()); gTh = new THREE.Group(); scene.add(gTh);
+  for (const t of TH) {
+    const mat = new THREE.MeshStandardMaterial({ color: t.color, roughness: 0.5 }), tw = look === 'twisted';
+    let len = 0; for (let i = 1; i < t.P.length; i++) len += t.P[i].distanceTo(t.P[i - 1]);
+    gTh.add(capEnds(new THREE.Mesh(new THREE.TubeGeometry(new THREE.CatmullRomCurve3(t.P, false, 'centripetal'), t.P.length * (tw ? 4 : 2), R, tw ? 16 : 8, false),
+      tw ? twistedMat(t.color, len) : mat), t.P, R, mat));
+  }
+  scene.remove(gOrig); gOrig = new THREE.Group(); scene.add(gOrig);
+  // the hand model (the shape BEFORE the march) as grey translucent threads, to compare with the march result
+  const ghost = new THREE.MeshStandardMaterial({ color: 0x555555, transparent: true, opacity: 0.35, depthWrite: false });
+  if ($('orig').checked) for (const t of D.threads) gOrig.add(new THREE.Mesh(new THREE.TubeGeometry(new THREE.CatmullRomCurve3(t.pts.map(p => v3(p[0], p[1], p[2])), false, 'centripetal'), t.pts.length * 2, R * 0.8, 6, false), ghost));
+}
+function stats() {
+  let mt = Infinity, fab = 0; const all = [];
+  TH.forEach((t, ti) => t.P.forEach((p, i) => all.push([ti, i, p])));
+  const grid = new Map(); all.forEach((e, n) => { const p = e[2], k = gkey(Math.floor(p.x / dd), Math.floor(p.y / dd), Math.floor(p.z / dd)); let a = grid.get(k); if (!a) grid.set(k, a = []); a.push(n); });
+  all.forEach(([ti, i, p]) => { const ix = Math.floor(p.x / dd), iy = Math.floor(p.y / dd), iz = Math.floor(p.z / dd);
+    for (let a = -1; a <= 1; a++) for (let b = -1; b <= 1; b++) for (let e = -1; e <= 1; e++) { const arr = grid.get(gkey(ix + a, iy + b, iz + e)); if (!arr) continue;
+      for (const n of arr) { const [tj, j, q] = all[n]; if (tj === ti && Math.abs(j - i) <= 6) continue; mt = Math.min(mt, p.distanceTo(q)); } }
+    const c = p.clone(); fabricPush(c); if (c.distanceTo(p) > 0.02 * dd) fab++; });
+  let len = 0; for (const t of TH) for (let i = 1; i < t.P.length; i++) len += t.P[i].distanceTo(t.P[i - 1]);
+  let len0 = 0; for (const t of D.threads) for (let i = 1; i < t.pts.length; i++) len0 += Math.hypot(...t.pts[i].map((v, k) => v - t.pts[i - 1][k]));
+  return `threads: ${TH.length}, points: ${all.length}\nwindows: ${wi} / ${windows.length}\nclosest threads: ${(mt / 1.5).toFixed(3)} mm (d = ${(dd / 1.5).toFixed(3)} mm)\n` +
+    `points inside the fabric: ${fab}\nthread length: ${(len / 1.5).toFixed(1)} mm (hand model ${(len0 / 1.5).toFixed(1)} mm)`;
+}
+let running = false, token = 0;
+function march(animated) {
+  const my = ++token;
+  setup(); planMarch(); drawFabric(); drawThreads(); running = true;
+  $('wait').style.display = 'block';
+  const go = () => {
+    if (my !== token) return;
+    $('wait').textContent = $('info').textContent = 'computing… ' + (wi + 1) + ' / ' + windows.length;
+    stepWindow(); if (animated) drawThreads();
+    if (wi < windows.length) setTimeout(go, animated ? 30 : 0);
+    else { for (const t of TH) t.state = t.state.map(() => 2); drawThreads(); $('info').textContent = ''; $('wait').style.display = 'none'; running = false; }
+  };
+  setTimeout(go, 50);
+}
+function init() {
+  D = window.STITCH_DATA; $('title').firstChild.textContent = 'ISO 4915 ' + D.name + ' ';
+  $('ver').textContent = 'v' + APP_VERSION;
+  PER = findPeriods();
+  const g = D.globals, rp = REP[D.key] || 1, removable = Math.min(...PER.map(q => q ? q.chain : 0));
+  const top = D.key === '304_3Z' ? 43 : 15, lo = Math.max(-removable, Math.ceil(((D.key === '304_3Z' ? 6 : 3) - g.N) / rp)), hi = Math.floor((top - g.N) / rp);
+  Object.assign($('cnt'), { min: g.N + lo * rp, max: g.N + hi * rp, step: rp, value: g.N });
+  const pmm = g.L / MM; Object.assign($('pit'), { min: Math.min(1.5, +pmm.toFixed(1)), max: 6, step: 0.1, value: pmm.toFixed(2) });
+  if (!hasWidth()) for (const id of ['widL', 'wid', 'widV']) $(id).style.display = 'none';
+  labels(); setup(); frame(); drawFabric();
+  const cx = (D.globals.CX || 8), span = (D.globals.N || 6) * L;
+  controls.target.set(cx, 0, 0); camera.position.set(cx - span * 0.3, -span * 0.9, span * 0.6); controls.update();
+  march(true);
+}
+function labels() { $('cntV').textContent = $('cnt').value; $('pitV').textContent = (+$('pit').value).toFixed(1) + ' mm'; $('widV').textContent = $('wid').value + ' %'; }
+for (const id of ['cnt', 'pit', 'wid']) { $(id).addEventListener('input', labels); $(id).addEventListener('change', () => march(true)); }
+$('again').onclick = () => { if (!running) march(true); };
+let look = 'plain';
+try { if (localStorage.getItem('threadLook') === 'twisted') look = 'twisted'; } catch (e) {}
+function setLook(k) { look = k; try { localStorage.setItem('threadLook', k); } catch (e) {}
+  document.querySelectorAll('#look button').forEach(b => b.classList.toggle('on', b.dataset.look === k)); if (TH.length) drawThreads(); }
+document.querySelectorAll('#look button').forEach(b => b.onclick = () => setLook(b.dataset.look));
+setLook(look);
+// ★ 605 only: the march result as a glTF model (plain tubes in the thread colours + the fabric; z-up → y-up, real size in metres)
+const GLB_KEYS = ['605'];
+if (GLB_KEYS.includes(KEY)) $('glb').style.display = '';
+$('glb').onclick = () => {
+  if (running) return;
+  const go = () => {
+    const root = new THREE.Group(); root.rotation.x = -Math.PI / 2; root.scale.setScalar(1 / 1500);
+    for (const t of TH) { const m = new THREE.MeshStandardMaterial({ color: t.color, roughness: 0.5 }); m.name = 'thread';
+      root.add(capEnds(new THREE.Mesh(new THREE.TubeGeometry(new THREE.CatmullRomCurve3(t.P, false, 'centripetal'), t.P.length * 2, R, 10, false), m), t.P, R)); }
+    const fm = new THREE.MeshStandardMaterial({ color: 0xd8cfbd, roughness: 0.9, transparent: true, opacity: 0.4 }); fm.name = 'fabric';
+    for (const b of BOX) { const m = new THREE.Mesh(new THREE.BoxGeometry(b[3] - b[0], b[4] - b[1], b[5] - b[2]), fm); m.name = 'fabric';
+      m.position.set((b[0] + b[3]) / 2, (b[1] + b[4]) / 2, (b[2] + b[5]) / 2); root.add(m); }
+    new THREE.GLTFExporter().parse(root, buf => {
+      const a = document.createElement('a'); a.href = URL.createObjectURL(new Blob([buf], { type: 'model/gltf-binary' }));
+      a.download = 'ISO4915_' + KEY + '.glb'; a.click(); setTimeout(() => URL.revokeObjectURL(a.href), 5000);
+    }, { binary: true });
+  };
+  if (THREE.GLTFExporter) go();
+  else { const s = document.createElement('script'); s.src = 'https://cdn.jsdelivr.net/npm/three@0.128.0/examples/js/exporters/GLTFExporter.js'; s.onload = go; document.head.appendChild(s); }
+};
+$('orig').onchange = drawThreads; $('fab').onchange = drawFabric;
+</script>
+</body>
+</html>

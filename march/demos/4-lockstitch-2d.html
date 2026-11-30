@@ -1,0 +1,259 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Thread March Lockstitch</title>
+<style>
+  :root { --bg: #f6f5f1; --panel: #ffffff; --ink: #222; --muted: #777; --line: #ddd; }
+  * { box-sizing: border-box; }
+  html, body { margin: 0; height: 100%; background: var(--bg); color: var(--ink); font: 13px/1.4 system-ui, sans-serif; }
+  #wrap { display: flex; height: 100%; }
+  #cv { flex: 1; min-width: 0; width: 0; height: 100%; display: block; }
+  #side { width: 320px; padding: 12px 14px; background: var(--panel); border-left: 1px solid var(--line); overflow-y: auto; }
+  h1 { font-size: 15px; margin: 0 0 4px; }
+  .hint { color: var(--muted); font-size: 12px; margin-bottom: 8px; }
+  label { display: block; margin-top: 7px; }
+  label span { float: right; font-variant-numeric: tabular-nums; }
+  input[type=range] { width: 100%; }
+  button { margin: 8px 6px 0 0; padding: 4px 10px; }
+  pre { background: #f2f2ee; padding: 8px; font-size: 12px; white-space: pre-wrap; margin-top: 10px; }
+  .ta { color: #1e88e5; font-weight: 600; } .tb { color: #d81b60; font-weight: 600; }
+  h2 { font-size: 13px; margin: 12px 0 0; color: #555; }
+  #ver, #save, #replay, #load, #logInfo { display: none !important; }
+</style>
+</head>
+<body>
+<div id="wrap">
+  <canvas id="cv"></canvas>
+  <div id="side">
+    <h1>Thread march 2D — step 4: lockstitch <small id="ver" style="color:#999;font-weight:normal"></small></h1>
+    <div class="hint">
+      Section along the seam. Thread <span class="ta">A</span> lies on the face, <span class="tb">B</span> on the back;
+      at each puncture they bend over the rounded edges of the hole. At every puncture the threads interlock; the knot slides only along the
+      puncture and stops where T_A·(pulls of A) = T_B·(pulls of B). The march forms stitch after stitch; a formed stitch is
+      held by the fabric (FROZEN). Change T_A / T_B during Run: formed stitches keep their balance. Dashed = global
+      solution with today's tensions (no memory).
+    </div>
+    <h2>Sewing (may change while sewing)</h2>
+    <label>Tension <span class="ta">T_A</span> (needle) <span id="vTa"></span><input id="ta" type="range" min="0.2" max="4" step="0.05" value="1"></label>
+    <label>Tension <span class="tb">T_B</span> (bobbin) <span id="vTb"></span><input id="tb" type="range" min="0.2" max="4" step="0.05" value="1"></label>
+    <h2>Seam (geometry: restarts the march)</h2>
+    <label>Stitches N <span id="vN"></span><input id="n" type="range" min="4" max="60" step="1" value="30"></label>
+    <label>Stitch length, mm <span id="vS"></span><input id="s" type="range" min="1.5" max="6" step="0.1" value="3"></label>
+    <label>Fabric thickness, mm <span id="vH"></span><input id="h" type="range" min="0.5" max="4" step="0.05" value="1.2"></label>
+    <label>Thickening: thickness, mm <span id="vH2"></span><input id="h2" type="range" min="0.5" max="6" step="0.05" value="2.4"></label>
+    <label>Thickening: from stitch <span id="vA"></span><input id="a" type="range" min="0" max="60" step="1" value="12"></label>
+    <label>Thickening: length, stitches <span id="vW"></span><input id="w" type="range" min="0" max="40" step="1" value="6"></label>
+    <label>Edge of the plies: distance from the puncture (part of the stitch) <span id="vOff"></span><input id="off" type="range" min="0.05" max="0.5" step="0.05" value="0.3"></label>
+    <label>Corner radius of the edge, mm <span id="vRc"></span><input id="rc" type="range" min="0.05" max="2" step="0.05" value="0.5"></label>
+    <label>Hole width (needle), mm <span id="vHole"></span><input id="hole" type="range" min="0.2" max="1.5" step="0.05" value="0.7"></label>
+    <label>Edge radius of the hole, mm <span id="vRho"></span><input id="rho" type="range" min="0.02" max="0.5" step="0.01" value="0.15"></label>
+    <label>Thread diameter d, mm <span id="vTd"></span><input id="td" type="range" min="0.05" max="0.5" step="0.01" value="0.2"></label>
+    <label><input id="glob" type="checkbox" checked> show global solution (dashed)</label>
+    <button id="step">Step</button><button id="run">Run</button><button id="instant">Instant</button><button id="restart">Restart</button>
+    <pre id="info"></pre>
+  </div>
+</div>
+<script>
+const APP_VERSION = '4.4';
+const $ = id => document.getElementById(id);
+const TAU = 2 * Math.PI, mod2 = a => ((a % TAU) + TAU) % TAU;
+const V = id => +$(id).value;
+
+// ---- geometry of the seam ----
+// punctures at x_k = k·s; a puncture is a hole of width w through the fabric; its four edges (top-left, top-right,
+// bottom-left, bottom-right) are rounded with radius ρ. Thread A lies flat on the face and bends over the top edges
+// into the hole, thread B the same on the back. The knot sits inside the hole.
+let G = null;
+// thickening = extra plies from edge 1 to edge 2: a step in thickness with a rounded convex corner (radius R)
+function edges() {
+  const s = V('s'), a = V('a'), w = V('w'), off = V('off');
+  // mirrored: edge 1 is `off` of a stitch AFTER puncture a−1, edge 2 is `off` BEFORE puncture a−1+w
+  return w > 0 ? [(a - 1 + off) * s, (a - 1 + w - off) * s] : [];
+}
+function thickAt(x) { const e = edges(); return e.length && x > e[0] && x < e[1] ? V('h2') : V('h'); }
+function buildSeam() {
+  const N = V('n'), s = V('s'), w = V('hole'), rho = V('rho'), punct = [];
+  for (let k = 0; k < N; k++) {
+    const h = thickAt(k * s), x = k * s, top = h / 2, bot = -h / 2, e = w / 2 + rho;
+    punct.push({ x, top, bot, w,
+      TL: { x: x - e, y: top - rho, r: rho, s: -1 }, TR: { x: x + e, y: top - rho, r: rho, s: -1 },    // A: clockwise over them
+      BL: { x: x - e, y: bot + rho, r: rho, s: 1 }, BR: { x: x + e, y: bot + rho, r: rho, s: 1 } });  // B: under them
+  }
+  // the convex corner of each step sits on the HIGHER side of the edge; A goes over the top one, B under the bottom one
+  const corners = [], h = V('h'), h2 = V('h2');
+  edges().forEach((xe, i) => {
+    if (Math.abs(h2 - h) < 1e-6) return;
+    const rising = (i === 0) === (h2 > h), hi = Math.max(h, h2);
+    // the corner must stay clear of the next hole: free room between the edge and the hole edge on the corner side
+    const holeSide = rising ? Math.min(...punct.filter(p => p.x > xe).map(p => p.x - p.w / 2 - 2 * rho), Infinity) - xe
+                            : xe - Math.max(...punct.filter(p => p.x < xe).map(p => p.x + p.w / 2 + 2 * rho), -Infinity);
+    const R = Math.max(0.01, Math.min(V('rc'), Math.abs(h2 - h) / 2 - 1e-3, holeSide));
+    const cx = rising ? xe + R : xe - R;
+    corners.push({ x: cx, xe, R, hi, rising, top: { x: cx, y: hi / 2 - R, r: R, s: -1 }, bot: { x: cx, y: -hi / 2 + R, r: R, s: 1 } });
+  });
+  G = { N, s, punct, corners, SA: { x: -s, y: thickAt(-s) / 2 }, EA: { x: N * s, y: thickAt(N * s) / 2 },
+    SB: { x: -s, y: -thickAt(-s) / 2 }, EB: { x: N * s, y: -thickAt(N * s) / 2 } };
+}
+const pt = o => ({ x: o.x, y: o.y, r: 0, s: 1 });
+function tangent(a, b) {
+  const ra = a.s * a.r, rb = b.s * b.r, dx = b.x - a.x, dy = b.y - a.y, D = Math.hypot(dx, dy) || 1e-9;
+  const c = Math.max(-1, Math.min(1, (ra - rb) / D)), sn = -Math.sqrt(1 - c * c), ux = dx / D, uy = dy / D;
+  const nx = c * ux - sn * uy, ny = c * uy + sn * ux;
+  return { p1: { x: a.x + ra * nx, y: a.y + ra * ny }, p2: { x: b.x + rb * nx, y: b.y + rb * ny } };
+}
+function arcPts(c, p, q) {
+  const a0 = Math.atan2(p.y - c.y, p.x - c.x), a1 = Math.atan2(q.y - c.y, q.x - c.x), th = mod2(c.s > 0 ? a1 - a0 : a0 - a1);
+  const dphi = 0.01 < c.r ? 2 * Math.acos(1 - 0.01 / c.r) : Math.PI, N = th < 1e-9 ? 0 : Math.min(64, Math.max(2, Math.ceil(th / dphi)));
+  const out = []; for (let i = 1; i <= N; i++) { const a = a0 + c.s * th * i / N; out.push({ x: c.x + c.r * Math.cos(a), y: c.y + c.r * Math.sin(a) }); }
+  return { pts: out, len: c.r * th };
+}
+
+// ---- one knot: vertical balance in puncture k ----
+// pass A at (x, y − d/2) (A dips under B), pass B at (x, y + d/2). Neighbours: left/right rings of the same thread
+// (or the thread ends at the seam ends). f(y) = T_A·(sum of vertical unit pulls of A) + T_B·(same for B) = 0.
+function neighbours(k) {                    // the knot is pulled over the edges of its own puncture
+  const p = G.punct[k]; return { AL: p.TL, AR: p.TR, BL: p.BL, BR: p.BR };
+}
+function pullY(P, left, right) {           // vertical sum of unit vectors from P to its contact points on left / right
+  const a = tangent(left, pt(P)).p1, b = tangent(pt(P), right).p2;
+  return (a.y - P.y) / (Math.hypot(a.x - P.x, a.y - P.y) || 1e-9) + (b.y - P.y) / (Math.hypot(b.x - P.x, b.y - P.y) || 1e-9);
+}
+function solveKnot(k, TA, TB) {
+  const d = V('td'), p = G.punct[k], nb = neighbours(k);
+  const f = y => TA * pullY({ x: p.x, y: y - d / 2 }, nb.AL, nb.AR) + TB * pullY({ x: p.x, y: y + d / 2 }, nb.BL, nb.BR);
+  let lo = p.bot + d, hi = p.top - d;                              // the knot stays inside the hole
+  if (f(hi) >= 0) return hi;                                        // A wins everywhere: knot on the face
+  if (f(lo) <= 0) return lo;                                        // B wins: knot on the back
+  for (let it = 0; it < 60; it++) { const m = (lo + hi) / 2; if (f(m) > 0) lo = m; else hi = m; }
+  return (lo + hi) / 2;
+}
+
+// ---- the march ----
+let knots = [], tens = [];                 // frozen knot heights and the tensions they were formed with
+function restart() { knots = []; tens = []; }
+function stepOnce() {
+  if (knots.length >= G.N) return false;
+  const k = knots.length, TA = V('ta'), TB = V('tb');
+  knots.push(solveKnot(k, TA, TB)); tens.push([TA, TB]);
+  return true;
+}
+function globalKnots() { const TA = V('ta'), TB = V('tb'); return G.punct.map((_, k) => solveKnot(k, TA, TB)); }
+
+// thread polylines + consumption per stitch from knot heights (missing knots: the thread goes straight to its feed)
+function threadPath(ys, which) {
+  const d = V('td'), A = which === 'A', S = A ? G.SA : G.SB, E = A ? G.EA : G.EB, m = ys.length;
+  const els = [pt(S)], cornersIn = (x0, x1) => G.corners.filter(c => c.x > x0 && c.x < x1).map(c => A ? c.top : c.bot);
+  for (let k = 0; k < m; k++) { const p = G.punct[k];
+    els.push(...cornersIn(k ? G.punct[k - 1].x : -Infinity, p.x));       // the thread goes over the step corners
+    els.push(A ? p.TL : p.BL, { x: p.x, y: ys[k] + (A ? -d / 2 : d / 2), r: 0, s: 1, pass: true }, A ? p.TR : p.BR); }
+  if (m === G.N) els.push(...cornersIn(G.punct[m - 1].x, Infinity));
+  els.push(pt(E));
+  const pts = [{ x: S.x, y: S.y }], per = []; let prev = null, seg = 0, total = 0, started = false;
+  for (let j = 0; j < els.length - 1; j++) {
+    const t = tangent(els[j], els[j + 1]);
+    if (prev && els[j].r) { const a = arcPts(els[j], prev, t.p1); pts.push(...a.pts); seg += a.len; }
+    pts.push(t.p2); seg += Math.hypot(t.p2.x - t.p1.x, t.p2.y - t.p1.y); prev = t.p2;
+    if (els[j + 1].pass) { if (started) per.push(seg); total += seg; seg = 0; started = true; }   // reached a knot
+  }
+  total += seg;
+  return { pts, per, total };
+}
+
+// ---- view ----
+const cv = $('cv'), g = cv.getContext('2d');
+let W, H, scale = 8, ox = 0, oy = 0, chartTop = 0, timing = '';
+function fit() {
+  const x0 = G.SA.x - 1, x1 = G.EA.x + 1, hmax = Math.max(V('h'), V('h2')) + 2;
+  chartTop = H * 0.62;
+  scale = Math.min(W / (x1 - x0), chartTop / hmax); ox = W / 2 - (x0 + x1) / 2 * scale; oy = chartTop / 2;
+  scaleY = Math.max(scale, chartTop * 0.6 / hmax);               // display only: vertical exaggeration
+}
+let scaleY = 8;
+function resize() { const d = devicePixelRatio || 1; W = cv.clientWidth; H = cv.clientHeight; cv.width = W * d; cv.height = H * d; g.setTransform(d, 0, 0, d, 0, 0); fit(); draw(); }
+const sx = x => ox + x * scale, sy = y => oy - y * scaleY;
+function line(pts, color, w, dash) {
+  if (pts.length < 2) return;
+  g.beginPath(); g.moveTo(sx(pts[0].x), sy(pts[0].y)); for (const q of pts.slice(1)) g.lineTo(sx(q.x), sy(q.y));
+  g.setLineDash(dash || []); g.strokeStyle = color; g.lineWidth = w; g.lineCap = g.lineJoin = 'round'; g.stroke(); g.setLineDash([]);
+}
+function draw() {
+  if (!W) return;
+  g.clearRect(0, 0, W, H);
+  // fabric band
+  const outline = sign => {                                         // sign +1 = face, −1 = back; left → right
+    const pts = [{ x: G.SA.x, y: sign * thickAt(G.SA.x) / 2 }], h = V('h');
+    for (const c of G.corners) {
+      const lo = sign * h / 2 * (h < c.hi ? 1 : 1), hiY = sign * c.hi / 2, lowY = sign * Math.min(h, V('h2')) / 2, n = 12;
+      const arc = []; for (let i = 0; i <= n; i++) { const a = Math.PI / 2 * i / n;
+        arc.push(c.rising ? { x: c.x - c.R * Math.cos(a), y: hiY - sign * c.R * (1 - Math.sin(a)) } : { x: c.x + c.R * Math.sin(a), y: hiY - sign * c.R * (1 - Math.cos(a)) }); }
+      if (c.rising) pts.push({ x: c.xe, y: lowY }, ...arc); else pts.push(...arc, { x: c.xe, y: lowY });
+    }
+    pts.push({ x: G.EA.x, y: sign * thickAt(G.EA.x) / 2 });
+    return pts;
+  };
+  const up = outline(1), dn = outline(-1).reverse();
+  g.beginPath(); [...up, ...dn].forEach((q, i) => i ? g.lineTo(sx(q.x), sy(q.y)) : g.moveTo(sx(q.x), sy(q.y)));
+  g.closePath(); g.fillStyle = '#e9e4d8'; g.fill();
+  // punctures
+  g.fillStyle = '#f6f5f1';                                          // the holes
+  for (const p of G.punct) g.fillRect(sx(p.x - p.w / 2), sy(p.top), Math.max(1, p.w * scale), sy(p.bot) - sy(p.top));
+  const GK = globalKnots();
+  if ($('glob').checked) { line(threadPath(GK, 'A').pts, '#1e88e5', 1.2, [5, 4]); line(threadPath(GK, 'B').pts, '#d81b60', 1.2, [5, 4]); }
+  const PA = threadPath(knots, 'A'), PB = threadPath(knots, 'B');
+  line(PA.pts, '#1e88e5', 2.4); line(PB.pts, '#d81b60', 2.4);
+  knots.forEach((y, k) => { g.beginPath(); g.arc(sx(G.punct[k].x), sy(y), 3, 0, TAU); g.fillStyle = '#ef6c00'; g.fill(); });
+  g.fillStyle = '#999'; g.font = '11px system-ui'; g.textAlign = 'left'; g.textBaseline = 'top';
+  g.fillText('vertical scale ×' + (scaleY / scale).toFixed(1) + ' (display only)', 10, 8);
+  // chart: knot depth in the fabric, 0 = back (B side), 1 = face (A side); frozen = filled, global = ring
+  const c0 = chartTop + 24, c1 = H - 24;
+  g.fillStyle = '#555'; g.font = '12px system-ui'; g.textAlign = 'left'; g.textBaseline = 'top';
+  g.fillText('knot depth in the fabric (1 = face, 0.5 = middle, 0 = back);  ● frozen   ○ global with today\'s tensions', 10, chartTop + 4);
+  const cy = v => c1 - (c1 - c0) * v;
+  g.strokeStyle = '#ddd'; g.lineWidth = 1;
+  for (const v of [0, 0.5, 1]) { g.beginPath(); g.moveTo(sx(G.SA.x), cy(v)); g.lineTo(sx(G.EA.x), cy(v)); g.stroke();
+    g.fillStyle = '#999'; g.textBaseline = 'middle'; g.fillText(String(v), 2, cy(v)); }
+  const rel = (y, k) => { const p = G.punct[k]; return (y - p.bot) / (p.top - p.bot); };
+  GK.forEach((y, k) => { g.beginPath(); g.arc(sx(G.punct[k].x), cy(rel(y, k)), 4, 0, TAU); g.strokeStyle = '#888'; g.lineWidth = 1.2; g.stroke(); });
+  knots.forEach((y, k) => { g.beginPath(); g.arc(sx(G.punct[k].x), cy(rel(y, k)), 3, 0, TAU); g.fillStyle = '#ef6c00'; g.fill(); });
+  // info
+  const avg = a => a.length ? a.reduce((s, v) => s + v, 0) / a.length : 0;
+  const GA = threadPath(GK, 'A'), GB = threadPath(GK, 'B');
+  const differ = knots.filter((y, k) => Math.abs(y - GK[k]) > 1e-4).length;
+  $('info').textContent =
+    `stitches formed: ${knots.length} / ${G.N}\n` +
+    (knots.length ? `last stitch formed with T_A ${tens[tens.length - 1][0].toFixed(2)}, T_B ${tens[tens.length - 1][1].toFixed(2)}\n` : '') +
+    `consumption per stitch (frozen):  A ${avg(PA.per).toFixed(3)}  B ${avg(PB.per).toFixed(3)} mm\n` +
+    `consumption per stitch (global):  A ${avg(GA.per).toFixed(3)}  B ${avg(GB.per).toFixed(3)} mm\n` +
+    `frozen stitches that differ from the global solution: ${differ}` +
+    (timing ? '\n' + timing : '');
+}
+
+// ---- interaction ----
+let running = false;
+$('step').onclick = () => { stepOnce(); timing = ''; draw(); };
+$('run').onclick = () => { if (running) return; running = true; timing = '';
+  (function frame() { stepOnce(); draw(); if (knots.length < G.N) setTimeout(() => requestAnimationFrame(frame), 120); else running = false; })(); };
+$('instant').onclick = () => { let t0 = performance.now(), n = 0; do { restart(); while (stepOnce()); n++; } while (performance.now() - t0 < 100);
+  timing = `march of ${G.N} stitches: ${((performance.now() - t0) / n).toFixed(3)} ms`; draw(); };
+$('restart').onclick = () => { restart(); timing = ''; draw(); };
+function holeRule() {                       // hole width ≥ 2·d: both threads must pass the hole side by side
+  const h = $('hole'), min = 2 * V('td'); h.min = Math.max(0.2, min).toFixed(2);
+  if (+h.value < min - 1e-9) h.value = min.toFixed(2);
+}
+function labels() {
+  holeRule();
+  for (const [id, f] of [['ta', 2], ['tb', 2], ['n', 0], ['s', 1], ['h', 2], ['h2', 2], ['a', 0], ['w', 0], ['td', 2], ['hole', 2], ['rho', 2], ['off', 2], ['rc', 2]])
+    $('v' + id.charAt(0).toUpperCase() + id.slice(1)).textContent = (+$(id).value).toFixed(f);
+}
+// tension: during Run it acts on the stitches still to come (formed ones are held by the fabric);
+// otherwise the seam is sewn again with the new tension
+for (const id of ['ta', 'tb']) $(id).addEventListener('input', () => { labels(); if (!running) { restart(); while (stepOnce()); } draw(); });
+for (const id of ['n', 's', 'h', 'h2', 'a', 'w', 'td', 'hole', 'rho', 'off', 'rc']) $(id).addEventListener('input', () => { labels(); buildSeam(); restart(); while (stepOnce()); fit(); draw(); });   // new seam: sewn at once
+$('glob').addEventListener('input', draw);
+addEventListener('resize', resize);
+labels(); buildSeam(); restart(); $('ver').textContent = 'v' + APP_VERSION; resize();
+</script>
+</body>
+</html>

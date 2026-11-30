@@ -1,0 +1,99 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Thread March</title>
+<!-- Entry page: the selected demo in the frame on the left, the list of demos on the right (opens with a demo at once). -->
+<style>
+  html, body { margin: 0; height: 100%; font-family: system-ui, Arial, sans-serif; background: #f4f6f8; overflow: hidden; }
+  #view { position: absolute; top: 0; left: 0; right: 280px; bottom: 0; border: 0; width: calc(100% - 280px); height: 100%; }
+  #hub { position: absolute; top: 0; right: 0; width: 280px; height: 100%; box-sizing: border-box; overflow-y: auto;
+         background: #fff; border-left: 1px solid #ccc; padding: 10px 0; font-size: 13px; }
+  h3 { margin: 4px 14px 0; font-size: 17px; }
+  .sub { margin: 0 14px 6px; color: #888; font-size: 12px; }
+  .grp { margin: 9px 14px 2px; color: #888; font-size: 11px; text-transform: uppercase; letter-spacing: .04em; }
+  a { display: block; padding: 2px 14px; color: #222; text-decoration: none; border-left: 4px solid transparent; }
+  a:hover { background: #eef3f8; }
+  a.on { background: #e3f0fd; border-left-color: #1E88E5; font-weight: bold; }
+  .row { display: flex; align-items: flex-start; gap: 6px; margin: 3px 14px 3px 18px; }
+  .cls { width: 28px; color: #888; font-size: 11px; padding-top: 4px; flex: none; }
+  .chips { display: flex; flex-wrap: wrap; gap: 4px; }
+  .chip { padding: 2px 7px; border: 1px solid #d5dbe1; border-radius: 4px; font-size: 12px; color: #222; background: #fff;
+          white-space: nowrap; text-decoration: none; }
+  .chip:hover { background: #eef3f8; }
+  .star { color: #f9a825; font-size: 10px; margin-left: 1px; }
+  .chip.on .star { color: #ffe082; }
+  .chip.on { background: #1E88E5; border-color: #1E88E5; color: #fff; }
+  .cap { margin: 6px 14px 0 18px; color: #555; font-size: 12px; min-height: 16px; }
+  #foot { display: flex; align-items: center; gap: 8px; margin: 14px 14px 4px; padding-top: 8px; line-height: 1.5; border-top: 1px solid #eee; color: #888; font-size: 12px; }
+  #foot img { width: 34px; height: 34px; flex: none; }
+  #foot a { display: inline; padding: 0; border: 0; color: #1E88E5; }
+  #foot a:hover { background: none; text-decoration: underline; }
+  #loading { position: absolute; top: 0; left: 0; right: 280px; bottom: 0; display: flex; align-items: center; justify-content: center;
+    background: rgba(244, 246, 248, 0.85); z-index: 5; font-size: 18px; color: #555; }
+  #loading.off { display: none; }
+  .spin { width: 34px; height: 34px; margin-right: 14px; border: 4px solid #cfd8dc; border-top-color: #1E88E5; border-radius: 50%;
+    animation: spin 0.9s linear infinite; }
+  @keyframes spin { to { transform: rotate(360deg); } }
+</style>
+</head>
+<body>
+<iframe id="view"></iframe>
+<div id="loading" class="off"><div class="spin"></div><span>Loading and computing the seam…</span></div>
+<div id="hub"><h3>Thread March</h3><div class="sub">sewing threads, stitch by stitch</div><div id="list"></div>
+  <div id="foot"><img src="assets/stackcollider.png" alt="StackCollider logo"><div><b>StackCollider</b><br><a href="https://dev.to/stackcollider" target="_blank" rel="noopener">dev.to</a> · <a href="https://github.com/stackcollider" target="_blank" rel="noopener">GitHub</a> · <a href="https://www.youtube.com/@StackCollider" target="_blank" rel="noopener">YouTube</a></div></div></div>
+<script>
+const DEMOS = [
+  ['Toys · 3D'],
+  ['7-rings-3d', 'Thread through rings'],
+  ['Foundations · 2D toys'],
+  ['1-one-thread', '1 · One thread'],
+  ['2-two-threads', '2 · Two threads'],
+  ['3-march', '3 · The march'],
+  ['4-lockstitch-2d', '4 · Lockstitch, section'],
+  ['Worked examples · 3D'],
+  ['5-lockstitch-3d', '5 · Lockstitch 301'],
+  ['6-chainstitch-3d', '6 · Chainstitch 401'],
+];
+// stitch types: one row of code buttons per ISO 4915 class; the full name shows under the rows
+const ISO = [
+  ['300', [['301', '301', 'lockstitch'], ['301_2N', '301 2N', 'twin needle'], ['304_1Z', '304 1Z', 'zigzag'], ['304_3Z', '304 3Z', '3-step zigzag']]],
+  ['400', [['401', '401', 'double chainstitch'], ['406', '406', '2-needle chainstitch'], ['407', '407', '3-needle chainstitch']]],
+  ['500', [['502_OV', '502 OV', 'overedge base'], ['502_ROLL', '502 RL', 'rolled edge'], ['503_OV', '503 OV', 'overedge base'],
+           ['503_FLAT', '503 FL', 'flat seam'], ['504_OV', '504', '3-thread overedge'], ['514_OV', '514', '4-thread overedge']]],
+  ['600', [['602', '602', '2-needle cover stitch'], ['605', '605', '3-needle cover stitch', true], ['607', '607', '4-needle cover stitch']]],
+];
+const list = document.getElementById('list'), view = document.getElementById('view'), loading = document.getElementById('loading');
+// the frame fires 'load' after the demo's own script has computed the seam: until then a loading screen is shown
+view.addEventListener('load', () => loading.classList.add('off'));
+for (const [file, cap] of DEMOS) {
+  if (!cap) { const g = document.createElement('div'); g.className = 'grp'; g.textContent = file; list.appendChild(g); continue; }
+  const a = document.createElement('a'); a.href = '#' + file; a.textContent = cap;
+  a.onclick = e => { e.preventDefault(); show(file); };
+  list.appendChild(a);
+}
+const NAME = {};
+{ const g = document.createElement('div'); g.className = 'grp'; g.textContent = 'Stitch types · ISO 4915'; list.appendChild(g); }
+for (const [cls, items] of ISO) {
+  const r = document.createElement('div'); r.className = 'row'; r.innerHTML = '<div class="cls">' + cls + '</div><div class="chips"></div>';
+  for (const [key, code, name, star] of items) {
+    const file = 'stitch?s=' + key, b = document.createElement('a'); NAME[file] = code + ' · ' + name + (star ? ' · ★ 3D model download' : '');
+    b.className = 'chip'; b.href = '#' + file; b.innerHTML = code + (star ? '<sup class="star">★</sup>' : ''); b.title = NAME[file];
+    b.onclick = e => { e.preventDefault(); show(file); };
+    b.onmouseenter = () => cap.textContent = NAME[file]; b.onmouseleave = () => cap.textContent = NAME[current] || '';
+    r.lastChild.appendChild(b);
+  }
+  list.appendChild(r);
+}
+const cap = document.createElement('div'); cap.className = 'cap'; list.appendChild(cap);
+let current = '';
+function show(file) {
+  current = file; cap.textContent = NAME[file] || '';
+  loading.classList.remove('off'); view.src = 'demos/' + file.replace(/^([^?]*)/, '$1.html'); location.hash = file;
+  for (const a of list.querySelectorAll('a')) a.classList.toggle('on', a.getAttribute('href') === '#' + file);
+}
+show(location.hash ? location.hash.slice(1) : '7-rings-3d');
+</script>
+</body>
+</html>

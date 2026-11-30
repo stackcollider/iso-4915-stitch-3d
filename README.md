@@ -1,7 +1,7 @@
 # ISO 4915 stitches in 3D
 
 Interactive 3D models of industrial sewing stitches (ISO 4915 classes 300, 400, 500, 600): **how each thread actually
-goes through the fabric** — and how it looks after tightening.
+goes through the fabric** — and how it lies after tightening, calculated without a physics engine.
 
 No build step, no dependencies to install: plain HTML + [Three.js](https://threejs.org/) (loaded from a CDN).
 Open `index.html` in a browser, or try it online: **[StackBlitz](https://stackblitz.com/github/stackcollider/iso-4915-stitch-3d)**.
@@ -13,9 +13,9 @@ Open `index.html` in a browser, or try it online: **[StackBlitz](https://stackbl
 | Group | What you see | Folder |
 |---|---|---|
 | **Schematic** | Hand-drawn thread paths: every thread is a clear tube, you can show or hide threads and change width, density, needle gauge. The fastest way to understand the formation. | [`stitch_3d/`](stitch_3d/) |
-| **Physics** | The same stitch after the threads are pulled tight by a small thread solver: weightless thread, fixed length, collisions with the fabric (punctures, cut edges) and with other threads. Opens instantly: the tightened form is precomputed. | [`stitch_phys/`](stitch_phys/) |
+| **March** | The same stitches after the threads are pulled tight by the **thread march**: a geometric method with no physics engine. Plus the toys that explain the method step by step. | [`march/`](march/) |
 
-Every screen has a **Schematic | Physics** switch at the top, so the same stitch can be compared in both views.
+Every schematic screen has a **Schematic | March** switch at the top, so the same stitch can be compared in both views.
 
 ## Stitches
 
@@ -26,28 +26,31 @@ Every screen has a **Schematic | Physics** switch at the top, so the same stitch
 | 500 overedge | 502, 502 rolled edge, 503, 503 flat seam, 504, 514 |
 | 600 cover stitch | 602 (2 needles), 605 (3 needles), 607 (4 needles) |
 
-## Thread toys
+## The thread march
 
-[`toys/`](toys/) — sandboxes for the thread model itself: a 2D toy with posts and a 3D toy where the thread passes through
-rings you can move. The 3D toy is **experimental**: after rough handling the thread can keep a slack loop
-(press *solve* or move a ring to settle it).
+Sewing threads as taut contact polylines, solved stitch by stitch from the start of the seam.
 
-## How the physics works
+1. A thread has a start and an end. Between contacts it is straight; only the contact points matter.
+2. A taut thread without friction lies on the shortest way round its obstacles. With several threads the shape is
+   the minimum of T₁·L₁ + T₂·L₂ (each thread has one tension).
+3. Where two threads interlock, the knot sits at the weighted Fermat–Weber point of its four neighbours (in 3D the knot
+   is part of the minimum of the whole stitch, under the constraints of the hole and the contacts).
+4. The seam is computed as a march with a fixed relaxation window: stitch k starts from the frozen end of stitch k−1.
+   Everything behind the window stays unchanged (but still acts as an obstacle), so the cost per stitch does not depend
+   on the length of the seam.
+5. Conditions may change along the seam (thicker plies, another tension) and the seam remembers how each stitch was formed.
 
-[`stitch_phys/ph_solver.js`](stitch_phys/ph_solver.js) — Verlet integration with constraint projection (position-based
-dynamics): fixed segment length, collisions with fabric slabs (a thread may cross the fabric only through a puncture),
-thread–thread contact on a hash grid, automatic tightening, solve to rest. The thread is weightless, so the result is
-pure tension geometry.
+The method does not find the topology of a stitch: the order of the threads and the interlocks are given (here:
+drawn by hand in `stitch_3d/`). It finds how the threads lie for that topology. There are no forces in newtons, no thread
+elasticity or bending stiffness and no sewing dynamics; friction is modelled only at the lockstitch interlock (Euler).
 
-Topology is checked by tests: a loop of one thread is covered with a "film" (a fan of triangles), and the number of
-segments of another thread piercing it must be what the stitch requires. Open any physics page with `#test` to run it.
+Open [`march/index.html`](march/index.html): seven demos from one thread round obstacles to the lockstitch 301 and the
+chainstitch 401 in 3D, and calculated drafts for all the stitch types above. Each demo is a single HTML file.
 
-### Recomputing the saved forms
+## Version 1: particle solver
 
-```
-python tools/gen_saved.py            # all pages (needs Chrome or Edge; a few minutes per page)
-python tools/gen_saved.py ph_504     # one page
-```
+The first version tightened the threads with a small particle solver (position-based dynamics, Verlet integration).
+It is kept in history: tag [`v1-particle-solver`](https://github.com/stackcollider/iso-4915-stitch-3d/tree/v1-particle-solver).
 
 ## Conventions
 

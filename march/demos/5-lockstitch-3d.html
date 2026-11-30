@@ -1,0 +1,382 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Thread March 3D</title>
+<style>
+  :root { --bg: #f6f5f1; --panel: #ffffff; --ink: #222; --muted: #777; --line: #ddd; }
+  * { box-sizing: border-box; }
+  html, body { margin: 0; height: 100%; background: var(--bg); color: var(--ink); font: 13px/1.4 system-ui, sans-serif; }
+  #wrap { display: flex; height: 100%; }
+  #view { flex: 1; min-width: 0; position: relative; }
+  #view canvas { display: block; }
+  #side { width: 320px; padding: 12px 14px; background: var(--panel); border-left: 1px solid var(--line); overflow-y: auto; }
+  h1 { font-size: 15px; margin: 0 0 4px; }
+  h2 { font-size: 13px; margin: 12px 0 0; color: #555; }
+  .hint { color: var(--muted); font-size: 12px; margin-bottom: 8px; }
+  label { display: block; margin-top: 7px; }
+  label span { float: right; font-variant-numeric: tabular-nums; }
+  input[type=range] { width: 100%; }
+  button { margin: 8px 6px 0 0; padding: 4px 10px; }
+  pre { background: #f2f2ee; padding: 8px; font-size: 12px; white-space: pre-wrap; margin-top: 10px; }
+  .ta { color: #1e88e5; font-weight: 600; } .tb { color: #d81b60; font-weight: 600; }
+  #ver, #save, #replay, #load, #logInfo { display: none !important; }
+</style>
+</head>
+<body>
+<div id="wrap">
+  <div id="view"></div>
+  <div id="side">
+    <h1>Thread march 3D — step 5: lockstitch <small id="ver" style="color:#999;font-weight:normal"></small></h1>
+    <div class="hint">
+      Same seam as step 4, in volume. Seam along X, face up. Each stitch is the minimum of T_A·L_A + T_B·L_B: the threads find the shortest way through the hole (a ring),
+      the place of the knot and the turn of the interlock themselves. The loops embrace each other like chain links.
+      Drag = rotate, wheel = zoom, right drag = pan.
+    </div>
+    <h2>Sewing (may change while sewing)</h2>
+    <label>Tension <span class="ta">T_A</span> (needle) <span id="vTa"></span><input id="ta" type="range" min="0.2" max="4" step="0.05" value="1"></label>
+    <label>Tension <span class="tb">T_B</span> (bobbin) <span id="vTb"></span><input id="tb" type="range" min="0.2" max="4" step="0.05" value="1"></label>
+    <label>Friction μ, thread on thread <span id="vMu"></span><input id="mu" type="range" min="0" max="0.5" step="0.01" value="0.1"></label>
+    <div class="hint" id="muInfo"></div>
+    <h2>Seam (geometry: restarts the march)</h2>
+    <label>Stitches N <span id="vN"></span><input id="n" type="range" min="2" max="40" step="1" value="10"></label>
+    <label>Stitch length, mm <span id="vS"></span><input id="s" type="range" min="1.5" max="6" step="0.1" value="3"></label>
+    <label>Fabric thickness, mm <span id="vH"></span><input id="h" type="range" min="0.5" max="4" step="0.05" value="1.2"></label>
+    <label>Thickening: thickness, mm <span id="vH2"></span><input id="h2" type="range" min="0.5" max="6" step="0.05" value="2.4"></label>
+    <label>Thickening: from stitch <span id="vA"></span><input id="a" type="range" min="0" max="40" step="1" value="4"></label>
+    <label>Thickening: length, stitches <span id="vW"></span><input id="w" type="range" min="0" max="30" step="1" value="3"></label>
+    <label>Edge of the plies: distance from the puncture <span id="vOff"></span><input id="off" type="range" min="0.05" max="0.5" step="0.05" value="0.3"></label>
+    <label>Corner radius of the edge, mm <span id="vRc"></span><input id="rc" type="range" min="0.05" max="2" step="0.05" value="0.5"></label>
+    <label>Hole width (needle), mm <span id="vHole"></span><input id="hole" type="range" min="0.2" max="1.5" step="0.05" value="0.7"></label>
+    <label>Edge radius of the hole, mm <span id="vRho"></span><input id="rho" type="range" min="0.02" max="0.5" step="0.01" value="0.15"></label>
+    <label>Thread diameter d, mm <span id="vTd"></span><input id="td" type="range" min="0.05" max="0.5" step="0.01" value="0.2"></label>
+    <label><input id="glob" type="checkbox"> show global solution (thin lines)</label>
+    <label><input id="fab" type="checkbox" checked> show fabric</label>
+    <button id="sew">Sew again (slow)</button>
+    <div class="hint">While it sews, move T_A / T_B: formed stitches keep their balance, the next ones follow the new tension.</div>
+    <pre id="info"></pre>
+  </div>
+</div>
+<script src="https://cdnjs.cloudflare.com/ajax/libs/three.js/r128/three.min.js"></script>
+<script src="https://cdn.jsdelivr.net/npm/three@0.128.0/examples/js/controls/OrbitControls.js"></script>
+<script>
+const APP_VERSION = '5.14';
+const $ = id => document.getElementById(id);
+const V = id => +$(id).value;
+const v3 = (x, y, z) => new THREE.Vector3(x, y, z);
+
+// ---- seam geometry (x along the seam, y up = face, z across) ----
+function edges() { const s = V('s'), a = V('a'), w = V('w'), off = V('off'); return w > 0 ? [(a - 1 + off) * s, (a - 1 + w - off) * s] : []; }
+function thickAt(x) { const e = edges(); return e.length && x > e[0] && x < e[1] ? V('h2') : V('h'); }
+let G = null;
+function buildSeam() {
+  const N = V('n'), s = V('s'), punct = [];
+  for (let k = 0; k < N; k++) { const x = k * s, h = thickAt(x); punct.push({ x, top: h / 2, bot: -h / 2 }); }
+  const corners = [], h = V('h'), h2 = V('h2'), rh = V('hole') / 2, rho = V('rho');
+  edges().forEach((xe, i) => {
+    if (Math.abs(h2 - h) < 1e-6) return;
+    const rising = (i === 0) === (h2 > h), hi = Math.max(h, h2);
+    const room = rising ? Math.min(...punct.filter(p => p.x > xe).map(p => p.x - rh - 2 * rho), Infinity) - xe
+                        : xe - Math.max(...punct.filter(p => p.x < xe).map(p => p.x + rh + 2 * rho), -Infinity);
+    const R = Math.max(0.01, Math.min(V('rc'), Math.abs(h2 - h) / 2 - 1e-3, room));
+    corners.push({ xe, R, hi, rising, x: rising ? xe + R : xe - R });
+  });
+  G = { N, s, punct, corners };
+}
+
+// ---- 2D helpers (a plane through the hole axis): tangents point ↔ circle, arcs ----
+const TAU = 2 * Math.PI, mod2 = a => ((a % TAU) + TAU) % TAU;
+function tangent2(a, b) {                  // a, b: {x, y, r, s}; s = +1 counter-clockwise wrap, −1 clockwise
+  const ra = a.s * a.r, rb = b.s * b.r, dx = b.x - a.x, dy = b.y - a.y, D = Math.hypot(dx, dy) || 1e-9;
+  const c = Math.max(-1, Math.min(1, (ra - rb) / D)), sn = -Math.sqrt(1 - c * c), ux = dx / D, uy = dy / D;
+  const nx = c * ux - sn * uy, ny = c * uy + sn * ux;
+  return { p1: { x: a.x + ra * nx, y: a.y + ra * ny }, p2: { x: b.x + rb * nx, y: b.y + rb * ny } };
+}
+function arc2(c, p, q, n = 16) {
+  const a0 = Math.atan2(p.y - c.y, p.x - c.x), a1 = Math.atan2(q.y - c.y, q.x - c.x), th = mod2(c.s > 0 ? a1 - a0 : a0 - a1), out = [];
+  for (let i = 0; i <= n; i++) { const a = a0 + c.s * th * i / n; out.push({ x: c.x + c.r * Math.cos(a), y: c.y + c.r * Math.sin(a) }); }
+  return out;
+}
+const P2 = (x, y) => ({ x, y, r: 0, s: 1 });
+// the loop of one thread in its plane: from the rim point (−w, rimY) round the OTHER thread's axis (0, cy) with radius
+// d, to the rim point (+w, rimY). under = true: the loop passes under the axis (thread A), false: over it (thread B).
+function loop2(w, rimY, cy, d, under) {
+  const C = { x: 0, y: cy, r: d, s: under ? 1 : -1 }, t1 = tangent2(P2(-w, rimY), C), t2 = tangent2(C, P2(w, rimY));
+  return { a: t1.p2, b: t2.p1, arc: arc2(C, t1.p2, t2.p1) };
+}
+
+// ---- one stitch = minimum of T_A·L_A + T_B·L_B (equal tension inside each thread, no friction at rest) ----
+// Free variables of stitch k (all found by the minimum, nothing imposed):
+//   y        knot height (middle between the axes: A's axis at y − d/2, B's at y + d/2)
+//   kx, kz   knot position inside the hole (it need not sit on the axis)
+//   psi      direction of B at the knot (horizontal); loop A embraces B in the vertical plane ACROSS B,
+//            loop B embraces A in the vertical plane across A (the two loops are perpendicular, like chain links)
+//   aIn, aOut, bIn, bOut   where A / B bend over the rim of the hole (angle on the rim ring; the rim is a ring)
+// The thread before the stitch is frozen (exit point of the previous stitch); the thread after it goes for now
+// straight to the next hole (it is fixed by the next stitch).
+// rim key point = corner of the thread AXIS: d/2 above the face and d/2 inside the hole wall (rounded later with ρ + d/2)
+const RIM = (p, face, ang) => { const r = V('hole') / 2 - V('td') / 2, d2 = V('td') / 2;
+  return v3(p.x + r * Math.cos(ang), face ? p.top + d2 : p.bot - d2, r * Math.sin(ang)); };
+// loop of one thread round the other's axis: circle centre C, radius d, in the vertical plane with horizontal unit e;
+// under = true: the loop passes under C (thread A), false: over it (thread B). Pin / Pout: the rim points.
+function wrap(C, e, d, under, Pin, Pout) {
+  const ui = e.x * (Pin.x - C.x) + e.z * (Pin.z - C.z), uo = e.x * (Pout.x - C.x) + e.z * (Pout.z - C.z);
+  const dir = uo >= ui ? 1 : -1;                                   // travel along +e or −e in the plane
+  const s = under ? dir : -dir;                                    // under: centre above = on the left of travel
+  const Cc = { x: 0, y: C.y, r: d, s };
+  const t1 = tangent2(P2(ui, Pin.y), Cc), t2 = tangent2(Cc, P2(uo, Pout.y));
+  const to3 = q => v3(C.x + e.x * q.x, q.y, C.z + e.z * q.x);
+  const arc = arc2(Cc, t1.p2, t2.p1, 12).map(to3), Tin = to3(t1.p2), Tout = to3(t2.p1);
+  let len = Pin.distanceTo(Tin) + Tout.distanceTo(Pout); for (let i = 1; i < arc.length; i++) len += arc[i].distanceTo(arc[i - 1]);
+  return { arc, len };
+}
+function stitchGeom(k, q) {
+  const p = G.punct[k], d = V('td');
+  const uB = v3(Math.cos(q.psi), 0, Math.sin(q.psi)), eA = v3(-Math.sin(q.psi), 0, Math.cos(q.psi));   // B's direction, A's plane
+  const cA = v3(q.kx, q.y - d / 2, q.kz), cB = v3(q.kx, q.y + d / 2, q.kz);                         // axes at the knot
+  const AinP = RIM(p, true, q.aIn), AoutP = RIM(p, true, q.aOut), BinP = RIM(p, false, q.bIn), BoutP = RIM(p, false, q.bOut);
+  return { AinP, AoutP, BinP, BoutP,
+    WA: wrap(cB, eA, d, true, AinP, AoutP),                        // A round B's axis, plane across B
+    WB: wrap(cA, uB, d, false, BinP, BoutP) };                     // B round A's axis, plane across A (= along uB)
+}
+function nextTarget(k, face) {                                     // where the thread goes after stitch k, for now
+  const s = G.s;
+  const d2 = V('td') / 2;
+  if (k + 1 < G.N) { const n = G.punct[k + 1]; return v3(n.x, face ? n.top + d2 : n.bot - d2, 0); }
+  return v3(G.N * s, (face ? 1 : -1) * (thickAt(G.N * s) / 2 + d2), 0);
+}
+function solveCore(k, prevA, prevB, TA, TB, init, yFix) {
+  const p = G.punct[k], d = V('td'), rh = V('hole') / 2, nA = nextTarget(k, true), nB = nextTarget(k, false);
+  const kmax = Math.max(0, rh - 1.5 * d), ylo = p.bot + 1.5 * d, yhi = p.top - 1.5 * d;
+  const clamp = q => { const r = Math.hypot(q.kx - p.x, q.kz); if (r > kmax) { q.kx = p.x + (q.kx - p.x) * kmax / r; q.kz *= kmax / r; }
+    q.y = yFix != null ? yFix : ylo < yhi ? Math.min(yhi, Math.max(ylo, q.y)) : (p.top + p.bot) / 2; return q; };
+  const mid = (p.top + p.bot) / 2, tie = 1e-3 * (TA + TB);          // tie-break for a flat (neutral) minimum
+  const cost = q => { const g = stitchGeom(k, q);
+    return tie * (q.y - mid) * (q.y - mid) + TA * (prevA.distanceTo(g.AinP) + g.WA.len + g.AoutP.distanceTo(nA)) + TB * (prevB.distanceTo(g.BinP) + g.WB.len + g.BoutP.distanceTo(nB)); };
+  const keys = ['y', 'kx', 'kz', 'psi', 'aIn', 'aOut', 'bIn', 'bOut'];
+  const search = q0 => {                                          // pattern search, steps halve when nothing helps
+    let q = clamp({ ...q0 }), best = cost(q);
+    const step = { y: 0.2, kx: 0.1, kz: 0.1, psi: 0.5, aIn: 0.5, aOut: 0.5, bIn: 0.5, bOut: 0.5 };
+    for (let round = 0; round < 400; round++) {
+      let moved = false;
+      for (const key of keys) for (const sg of [1, -1]) {
+        const t = clamp({ ...q, [key]: q[key] + sg * step[key] }), c = cost(t);
+        if (c < best - 1e-13) { q = t; best = c; moved = true; }
+      }
+      // coupled move: knot height together with the turn (the narrow valley)
+      for (const [sy, sp] of [[1, 1], [1, -1], [-1, 1], [-1, -1]]) {
+        const t = clamp({ ...q, y: q.y + sy * step.y, psi: q.psi + sp * step.psi }), c = cost(t);
+        if (c < best - 1e-13) { q = t; best = c; moved = true; }
+      }
+      if (!moved) { let small = true; for (const key of keys) { step[key] /= 2; if (step[key] > 1e-6) small = false; } if (small) break; }
+    }
+    return { q, best };
+  };
+  const base = { y: (p.top + p.bot) / 2, kx: p.x, kz: 0, aIn: Math.PI, aOut: 0, bIn: Math.PI, bOut: 0 };
+  const starts = [0, Math.PI / 4, Math.PI / 2].map(psi => ({ ...base, psi }));
+  if (init) starts.push({ ...init, kx: p.x + (init.kx - G.punct[k - 1].x) });
+  let res = null;
+  for (const s0 of starts) { const r = search(s0); if (!res || r.best < res.best - 1e-12) res = r; }
+  const q = res.q;
+  return q;
+}
+
+// ---- the march ----
+let knots = [], tens = [];
+function restart() { knots = []; tens = []; }
+const startA = () => v3(-G.s, thickAt(-G.s) / 2 + V('td') / 2, 0), startB = () => v3(-G.s, -thickAt(-G.s) / 2 - V('td') / 2, 0);
+// friction (Euler): the knot is formed in the middle of the fabric; to move it UP, A must overcome B·e^(μπ), to move it
+// DOWN, B must overcome A·e^(μπ). Moving = the minimum with the weaker thread weighted by e^(μπ); otherwise it stays.
+function solveStitch(k, prevA, prevB, TA, TB, init) {
+  const p = G.punct[k], y0 = (p.top + p.bot) / 2, e = Math.exp(V('mu') * Math.PI);
+  const up = solveCore(k, prevA, prevB, TA, TB * e, init, null); if (up.y > y0 + 1e-4) return up;
+  const dn = solveCore(k, prevA, prevB, TA * e, TB, init, null); if (dn.y < y0 - 1e-4) return dn;
+  return solveCore(k, prevA, prevB, TA, TB, init, y0);
+}
+function marchOne(arr, TA, TB) {
+  const k = arr.length, prev = arr[k - 1];
+  const g = prev ? stitchGeom(k - 1, prev) : null;
+  arr.push(solveStitch(k, g ? g.AoutP : startA(), g ? g.BoutP : startB(), TA, TB, prev));
+}
+function stepOnce() { if (knots.length >= G.N) return false; const TA = V('ta'), TB = V('tb'); marchOne(knots, TA, TB); tens.push([TA, TB]); return true; }
+function globalKnots() { const arr = [], TA = V('ta'), TB = V('tb'); while (arr.length < G.N) marchOne(arr, TA, TB); return arr; }
+
+// ---- thread paths: key points with fillet radii, then rounded (fillets) ----
+function fillet(keys) {                    // keys: [{p: Vector3, r}] → dense polyline with rounded corners
+  const out = [keys[0].p.clone()];
+  for (let i = 1; i < keys.length - 1; i++) {
+    const P0 = out[out.length - 1], P1 = keys[i].p, Pn = keys[i + 1].p, r = keys[i].r;
+    const u = P0.clone().sub(P1), v = Pn.clone().sub(P1), lu = u.length(), lv = v.length();
+    if (!r || lu < 1e-9 || lv < 1e-9) { out.push(P1.clone()); continue; }
+    u.divideScalar(lu); v.divideScalar(lv);
+    const th = Math.acos(Math.max(-1, Math.min(1, u.dot(v))));
+    if (th > Math.PI - 1e-3) { out.push(P1.clone()); continue; }
+    const t = Math.min(r / Math.tan(th / 2), 0.45 * lu, 0.45 * lv), A = P1.clone().addScaledVector(u, t), B = P1.clone().addScaledVector(v, t);
+    for (let j = 0; j <= 8; j++) { const q = j / 8;
+      out.push(A.clone().multiplyScalar((1 - q) * (1 - q)).addScaledVector(P1, 2 * q * (1 - q)).addScaledVector(B, q * q)); }
+  }
+  out.push(keys[keys.length - 1].p.clone());
+  return out;
+}
+function threadPath(qs, which) {
+  const A = which === 'A', d2 = V('td') / 2, rho = V('rho') + d2, s = G.s, m = qs.length, sign = A ? 1 : -1;
+  const keys = [{ p: A ? startA() : startB(), r: 0 }];
+  let last = keys[0].p;
+  // the face goes over the step corners: each corner = circle (centre of the rounding, radius R + d/2) in the plane of
+  // the seam; the thread comes to it and leaves it along tangents (x, y), z follows linearly along x
+  const corners = (from, to) => {
+    const cs = G.corners.filter(c => c.x > from.x && c.x < to.x)
+      .map(c => ({ x: c.x, y: sign * (c.hi / 2 - c.R), r: c.R + d2, s: A ? -1 : 1 }));
+    if (!cs.length) return [];
+    const els = [P2(from.x, from.y), ...cs, P2(to.x, to.y)], out = [];
+    const zAt = x => from.z + (to.z - from.z) * (x - from.x) / ((to.x - from.x) || 1);
+    let arrive = null;
+    for (let j = 0; j < els.length - 1; j++) {
+      const tg = tangent2(els[j], els[j + 1]);
+      if (j > 0) for (const q of arc2(els[j], arrive, tg.p1, 12)) out.push({ p: v3(q.x, q.y, zAt(q.x)), r: 0 });
+      arrive = tg.p2;
+    }
+    return out;
+  };
+  for (let k = 0; k < m; k++) {
+    const g = stitchGeom(k, qs[k]), Pin = A ? g.AinP : g.BinP, Pout = A ? g.AoutP : g.BoutP, W = A ? g.WA : g.WB;
+    keys.push(...corners(last, Pin), { p: Pin, r: rho }, ...W.arc.map(q => ({ p: q, r: 0 })), { p: Pout, r: rho });
+    last = Pout;
+  }
+  const end = v3(G.N * s, sign * (thickAt(G.N * s) / 2 + d2), 0);
+  if (m === G.N) keys.push(...corners(last, end));
+  keys.push({ p: end, r: 0 });
+  const pts = fillet(keys);
+  let len = 0; for (let i = 1; i < pts.length; i++) len += pts[i].distanceTo(pts[i - 1]);
+  return { pts, len };
+}
+
+// ---- three.js scene ----
+const view = $('view');
+const renderer = new THREE.WebGLRenderer({ antialias: true }); renderer.setPixelRatio(devicePixelRatio || 1); renderer.setClearColor(0xf6f5f1);
+view.appendChild(renderer.domElement);
+const scene = new THREE.Scene(), camera = new THREE.PerspectiveCamera(35, 1, 0.1, 1000);
+const controls = new THREE.OrbitControls(camera, renderer.domElement);
+scene.add(new THREE.AmbientLight(0xffffff, 0.55)); const sun = new THREE.DirectionalLight(0xffffff, 0.8); sun.position.set(5, 10, 8); scene.add(sun);
+const sun2 = new THREE.DirectionalLight(0xffffff, 0.35); sun2.position.set(-6, -8, -5); scene.add(sun2);
+let groupFabric = new THREE.Group(), groupThreads = new THREE.Group(); scene.add(groupFabric, groupThreads);
+const matA = new THREE.MeshStandardMaterial({ color: 0x1565c0, roughness: 0.5 }), matB = new THREE.MeshStandardMaterial({ color: 0xc2185b, roughness: 0.5 });
+// the part still to be sewn: light and translucent
+const matA2 = new THREE.MeshStandardMaterial({ color: 0x90caf9, roughness: 0.6, transparent: true, opacity: 0.45, depthWrite: false });
+const matB2 = new THREE.MeshStandardMaterial({ color: 0xf48fb1, roughness: 0.6, transparent: true, opacity: 0.45, depthWrite: false });
+const matNow = new THREE.MeshBasicMaterial({ color: 0xff9800, transparent: true, opacity: 0.85 });
+const matFab = new THREE.MeshStandardMaterial({ color: 0xd8cfbd, roughness: 0.9, transparent: true, opacity: 0.45, depthWrite: false, side: THREE.DoubleSide });
+const matHole = new THREE.MeshStandardMaterial({ color: 0x6d6457, roughness: 0.8 });
+
+function profile() {                       // side profile of the fabric (x, y) with steps and rounded corners
+  const top = [], h = V('h'), x0 = -G.s, x1 = G.N * G.s;
+  const lowY = Math.min(h, V('h2')) / 2;
+  top.push([x0, thickAt(x0) / 2]);
+  for (const c of G.corners) {
+    const arc = []; for (let i = 0; i <= 10; i++) { const a = Math.PI / 2 * i / 10;
+      arc.push(c.rising ? [c.x - c.R * Math.cos(a), c.hi / 2 - c.R * (1 - Math.sin(a))] : [c.x + c.R * Math.sin(a), c.hi / 2 - c.R * (1 - Math.cos(a))]); }
+    if (c.rising) top.push([c.xe, lowY], ...arc); else top.push(...arc, [c.xe, lowY]);
+  }
+  top.push([x1, thickAt(x1) / 2]);
+  const shape = new THREE.Shape();
+  top.forEach(([x, y], i) => i ? shape.lineTo(x, y) : shape.moveTo(x, y));
+  for (let i = top.length - 1; i >= 0; i--) shape.lineTo(top[i][0], -top[i][1]);
+  shape.closePath();
+  return shape;
+}
+function rebuildFabric() {
+  scene.remove(groupFabric); groupFabric = new THREE.Group(); scene.add(groupFabric);
+  if (!$('fab').checked) return;
+  const depth = 6, geo = new THREE.ExtrudeGeometry(profile(), { depth, bevelEnabled: false });
+  geo.translate(0, 0, -depth / 2);
+  groupFabric.add(new THREE.Mesh(geo, matFab));
+  // start mark: flat arrow lying on the face at the seam start, beside the seam, pointing in the sewing direction (+X)
+  const sh = new THREE.Shape(), L = Math.min(2.6, 0.9 * G.s), W = 0.55 * L / 2.6;
+  sh.moveTo(L, 0); sh.lineTo(L - 0.35 * L, W); sh.lineTo(L - 0.35 * L, 0.36 * W); sh.lineTo(0, 0.36 * W);
+  sh.lineTo(0, -0.36 * W); sh.lineTo(L - 0.35 * L, -0.36 * W); sh.lineTo(L - 0.35 * L, -W); sh.lineTo(L, 0);
+  const mark = new THREE.Mesh(new THREE.ShapeGeometry(sh), new THREE.MeshBasicMaterial({ color: 0x607d8b, transparent: true,
+    opacity: 0.35, depthWrite: false, side: THREE.DoubleSide }));
+  mark.rotation.x = -Math.PI / 2;                                   // lie on the face (shape x → X, shape y → −Z)
+  mark.position.set(-G.s * 0.9, thickAt(-G.s) / 2 + 0.02, 1.2); mark.renderOrder = 10;
+  groupFabric.add(mark);
+  const rh = V('hole') / 2;
+  for (const p of G.punct) {                // hole: a dark tube through the fabric with rims
+    const cyl = new THREE.Mesh(new THREE.CylinderGeometry(rh, rh, p.top - p.bot, 24, 1, true), new THREE.MeshStandardMaterial({ color: 0x8a8070, transparent: true, opacity: 0.5, side: THREE.DoubleSide, depthWrite: false }));
+    cyl.position.set(p.x, 0, 0); groupFabric.add(cyl);
+    // the rim drawn ON the rounded hole edge (its 45° point), not at the sharp corner that the rounding cuts away
+    const rho = V('rho'), k45 = rho * (1 - Math.SQRT1_2);
+    for (const [y, sg] of [[p.top, -1], [p.bot, 1]]) { const ring = new THREE.Mesh(new THREE.TorusGeometry(rh + k45, 0.03, 6, 32), matHole); ring.rotation.x = Math.PI / 2; ring.position.set(p.x, y + sg * k45, 0); groupFabric.add(ring); }
+  }
+}
+function capEnds(m, pts, r) {   // closed ends: a ball of the thread radius on both ends (no hollow tubes)
+  for (const p of [pts[0], pts[pts.length - 1]]) { const s = new THREE.Mesh(new THREE.SphereGeometry(r, 12, 8), m.material); s.position.copy(p); m.add(s); }
+  return m;
+}
+function tube(pts, mat, r) { return capEnds(new THREE.Mesh(new THREE.TubeGeometry(new THREE.CatmullRomCurve3(pts, false, 'centripetal'), Math.max(16, pts.length * 3), r, 10, false), mat), pts, r); }
+function lineOf(pts, color) { return new THREE.Line(new THREE.BufferGeometry().setFromPoints(pts), new THREE.LineBasicMaterial({ color })); }
+function rebuildThreads() {
+  scene.remove(groupThreads); groupThreads.traverse(o => o.geometry && o.geometry.dispose()); groupThreads = new THREE.Group(); scene.add(groupThreads);
+  const r = V('td') / 2, PA = threadPath(knots, 'A'), PB = threadPath(knots, 'B'), m = knots.length;
+  if (m === G.N || m === 0 && !running) groupThreads.add(tube(PA.pts, matA, r), tube(PB.pts, matB, r));
+  else {
+    // the frozen part dark up to the last exit point; the rest = the unsewn thread going straight to the feed, light
+    for (const [which, dark, light] of [['A', matA, matA2], ['B', matB, matB2]]) {
+      const pts = (which === 'A' ? PA : PB).pts;
+      let cut = 0;
+      if (m > 0) { const g = stitchGeom(m - 1, knots[m - 1]), P = which === 'A' ? g.AoutP : g.BoutP; let best = 1e9;
+        pts.forEach((q, i) => { const dd = q.distanceTo(P); if (dd < best) { best = dd; cut = i; } }); }
+      if (cut >= 1) groupThreads.add(tube(pts.slice(0, cut + 1), dark, r));
+      groupThreads.add(tube(pts.slice(Math.max(0, cut)), light, r * 0.95));
+    }
+    if (m > 0) {                            // the stitch just formed: an orange ring round the knot
+      const q = knots[m - 1], ring = new THREE.Mesh(new THREE.TorusGeometry(V('hole') / 2 + 0.12, 0.04, 8, 40), matNow);
+      ring.rotation.x = Math.PI / 2; ring.position.set(q.kx, q.y, q.kz); groupThreads.add(ring);
+    }
+  }
+  const GK = globalKnots(), GA = threadPath(GK, 'A'), GB = threadPath(GK, 'B');
+  if ($('glob').checked) groupThreads.add(lineOf(GA.pts, 0x0d47a1), lineOf(GB.pts, 0x880e4f));
+  const rel = (q, k) => { const p = G.punct[k]; return (q.y - p.bot) / (p.top - p.bot); };
+  const deg = a => ((a * 180 / Math.PI) % 180 + 180) % 180;
+  $('info').textContent =
+    `stitches formed: ${knots.length} / ${G.N}\n` +
+    (knots.length ? `knot depth (1 = face, 0.5 = middle): ${knots.map((q, k) => rel(q, k).toFixed(2)).join(' ')}
+turn of B at the knot to the seam, deg: ${knots.map(q => deg(q.psi).toFixed(0)).join(' ')}\n` : '') +
+    `thread length on the seam: A ${PA.len.toFixed(2)}  B ${PB.len.toFixed(2)} mm\n` +
+    `global (today's tensions): A ${GA.len.toFixed(2)}  B ${GB.len.toFixed(2)} mm`;
+}
+function frame() {
+  const w = view.clientWidth, h = view.clientHeight; renderer.setSize(w, h, false); renderer.domElement.style.width = w + 'px'; renderer.domElement.style.height = h + 'px';
+  camera.aspect = w / h; camera.updateProjectionMatrix();
+}
+function aim() { const cx = (G.N - 1) * G.s / 2; controls.target.set(cx, 0, 0); camera.position.set(cx - G.N * G.s * 0.15, G.N * G.s * 0.45, G.N * G.s * 0.75 + 6); controls.update(); }
+// a geometry change = a new seam: it is sewn again at once (otherwise the thread would lie straight, unsewn)
+function all() { buildSeam(); restart(); while (stepOnce()); rebuildFabric(); rebuildThreads(); }
+(function loop() { requestAnimationFrame(loop); controls.update(); renderer.render(scene, camera); })();
+
+// ---- ui ----
+let running = false;
+$('sew').onclick = () => {                  // restart the seam and sew it stitch by stitch
+  if (running) return; running = true; restart(); rebuildThreads();
+  (function go() { stepOnce(); rebuildThreads(); if (knots.length < G.N) setTimeout(go, 300); else running = false; })(); };
+function holeRule() {                       // hole width ≥ 2·d: both threads must pass the hole side by side
+  const h = $('hole'), min = 2 * V('td'); h.min = Math.max(0.2, min).toFixed(2);
+  if (+h.value < min - 1e-9) h.value = min.toFixed(2);
+}
+function labels() {
+  holeRule();
+  $('muInfo').textContent = 'the knot stays while the tensions differ by less than ×' + Math.exp(V('mu') * Math.PI).toFixed(2) + ' (e^(μπ))';
+  for (const [id, f] of [['mu', 2], ['ta', 2], ['tb', 2], ['n', 0], ['s', 1], ['h', 2], ['h2', 2], ['a', 0], ['w', 0], ['off', 2], ['rc', 2], ['hole', 2], ['rho', 2], ['td', 2]])
+    $('v' + id.charAt(0).toUpperCase() + id.slice(1)).textContent = (+$(id).value).toFixed(f);
+}
+// tension: during Run it acts on the stitches still to come (formed ones are held by the fabric);
+// otherwise the seam is sewn again with the new tension
+for (const id of ['ta', 'tb', 'mu']) $(id).addEventListener('input', () => { labels(); if (!running) { restart(); while (stepOnce()); } rebuildThreads(); });
+for (const id of ['n', 's', 'h', 'h2', 'a', 'w', 'off', 'rc', 'hole', 'rho', 'td']) $(id).addEventListener('input', () => { labels(); all(); });
+$('glob').addEventListener('input', rebuildThreads);
+$('fab').addEventListener('input', rebuildFabric);
+addEventListener('resize', frame);
+labels(); $('ver').textContent = 'v' + APP_VERSION; frame(); all(); aim(); stepOnce(); while (stepOnce()); rebuildThreads();
+</script>
+</body>
+</html>

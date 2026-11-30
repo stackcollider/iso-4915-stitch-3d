@@ -1,6 +1,6 @@
 // Shared by every page: the STACKCOLLIDER mark (bottom right, links to the GitHub profile) and, on the stitch
-// pages, the "Schematic | Physics" switch at the top right.
-// Schematic pages live in stitch_3d/, physics pages in stitch_phys/ (ph_<code>.html).
+// pages, the "Schematic | March" switch at the top right.
+// Schematic pages live in stitch_3d/, the calculated (thread march) stitches in march/.
 (function () {
   const base = document.currentScript.src.replace(/[^/]*$/, '');
   const mark = document.createElement('style');
@@ -13,14 +13,8 @@
   brand.target = '_blank'; brand.rel = 'noopener'; brand.title = 'StackCollider on GitHub';
   brand.innerHTML = '<img src="' + base + 'stackcollider.png" alt=""><span>STACKCOLLIDER</span>';
   document.body.appendChild(brand);
-  if (!/\/stitch_(3d|phys)\//.test(location.pathname) || /index\.html$/.test(location.pathname)) return;
-  const file = location.pathname.split('/').pop().replace(/\.html$/i, '');
-  const isPhys = /\/stitch_phys\//.test(location.pathname);
-  // schematic file -> physics file (only the 500-class base schemes are named differently)
-  const SPECIAL = { '502_OV': 'ph_502', '503_OV': 'ph_503', '504_OV': 'ph_504', '514_OV': 'ph_514' };
-  const toPhys = f => SPECIAL[f] || 'ph_' + f;
-  const toSchem = f => { const c = f.replace(/^ph_/, ''); for (const k in SPECIAL) if (SPECIAL[k] === 'ph_' + c) return k; return c; };
-  const schem = isPhys ? toSchem(file) : file, phys = isPhys ? file : toPhys(file);
+  if (!/\/stitch_3d\//.test(location.pathname) || /index\.html$/.test(location.pathname)) return;
+  const schem = location.pathname.split('/').pop().replace(/\.html$/i, '');
 
   const css = document.createElement('style');
   css.textContent =
@@ -33,15 +27,15 @@
     '@media (max-width: 560px) { #scSwitch { top: auto; bottom: 64px; } #ui { max-width: calc(100vw - 20px); } }';
   document.head.appendChild(css);
 
-  // opened inside a hub: go to the other hub with the same stitch selected; opened directly: open the pair page
-  const go = toPhysics => {
-    const hub = new URL(toPhysics ? '../stitch_phys/index.html#' + phys : '../stitch_3d/index.html#' + schem, location.href).href;
-    if (window.parent !== window) window.parent.location.href = hub; else location.href = (toPhysics ? phys : schem) + '.html';
+  // the same stitch in the thread-march hub (the march pages are named after the schematic ones)
+  const go = () => {
+    const hub = new URL('../march/index.html#stitch?s=' + schem, location.href).href;
+    if (window.parent !== window) window.parent.location.href = hub; else location.href = hub;
   };
   const bar = document.createElement('div'); bar.id = 'scSwitch';
-  for (const [label, p] of [['Schematic', false], ['Physics', true]]) {
+  for (const [label, march] of [['Schematic', false], ['March', true]]) {
     const a = document.createElement('a'); a.textContent = label;
-    if (p === isPhys) a.className = 'on'; else a.onclick = () => go(p);
+    if (!march) a.className = 'on'; else a.onclick = go;
     bar.appendChild(a);
   }
   document.body.appendChild(bar);
