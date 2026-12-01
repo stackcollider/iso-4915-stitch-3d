@@ -4,7 +4,7 @@ Interactive 3D models of industrial sewing stitches (ISO 4915 classes 300, 400, 
 goes through the fabric** — and how it lies after tightening, calculated without a physics engine.
 
 No build step, no dependencies to install: plain HTML + [Three.js](https://threejs.org/) (loaded from a CDN).
-Open `index.html` in a browser (or run `npm start`), or try it online: **[StackBlitz](https://stackblitz.com/github/stackcollider/iso-4915-stitch-3d)**.
+Open `index.html` in a browser, or try it online: **[stackcollider.github.io/iso-4915-stitch-3d](https://stackcollider.github.io/iso-4915-stitch-3d/)**.
 
 > Keywords: ISO 4915, ASTM D6193, типы стежков, строчка, швейные машины, цепной стежок, краеобметочный стежок, плоский шов.
 
