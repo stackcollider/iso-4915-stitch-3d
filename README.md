@@ -55,6 +55,7 @@ solver (position-based dynamics, Verlet integration). It is kept in history: tag
 * [pdf-label-printer](https://github.com/stackcollider/pdf-label-printer) — printing shipping labels in C#
 * [rdlc-report-tester](https://github.com/stackcollider/rdlc-report-tester) — RDLC reports without Business Central
 * [leeloopattern](https://github.com/stackcollider/leeloopattern) — sewing patterns without writing code
+* Article about this project: [ISO 4915 Stitches Without Physics Engines: When a Thread Just Lies Still](https://dev.to/stackcollider/iso-4915-stitches-without-physics-engines-when-a-thread-just-lies-still-55jn)
 * Articles: [dev.to/stackcollider](https://dev.to/stackcollider)
 
 ## License
